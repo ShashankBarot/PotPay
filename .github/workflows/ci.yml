@@ -1,0 +1,45 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - uses: foundry-rs/foundry-toolchain@v1
+      - name: Build and test
+        run: |
+          if [ -f contracts/foundry.toml ]; then
+            cd contracts && forge build && forge test -vvv
+          else
+            echo "no foundry project yet"
+          fi
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Block committed env files and key-like strings
+        run: |
+          if git ls-files | grep -E '(^|/)\.env($|\.)' | grep -v '\.env\.example$'; then
+            echo "env file committed"; exit 1
+          fi
+          if git grep -nE '(0x[0-9a-fA-F]{64}|BEGIN (RSA |EC )?PRIVATE KEY)' -- . ':!*.lock' ':!contracts/lib' ':!web/lib/abi' ':!contracts/test'; then
+            echo "possible private key committed"; exit 1
+          fi
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 9 }
+      - name: Build web
+        run: |
+          if [ -f web/package.json ]; then
+            cd web && pnpm install && pnpm build
+          else
+            echo "no web app yet"
+          fi
