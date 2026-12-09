@@ -5,9 +5,16 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
 /// @notice Rent funding pot. Function bodies are intentionally unimplemented.
+/// @dev Accounting invariant: token balance equals the sum of
+/// cycleTotal[k] - cycleRefundedTotal[k] for every non-Released cycle;
+/// Released cycles are excluded because their funds were paid to the landlord.
 contract RentPot is ReentrancyGuard {
     enum PotStatus { Draft, Active, Completed }
     enum CycleStatus { Open, Released, Failed }
+
+    /// @dev Stable UI action codes: 0 None, 1 JoinPot, 2 ClaimLandlord,
+    /// 3 Contribute, 4 Withdraw, 5 TriggerRelease, 6 ClaimRefund, 7 Wait.
+    enum NextAction { None, JoinPot, ClaimLandlord, Contribute, Withdraw, TriggerRelease, ClaimRefund, Wait }
 
     IERC20 public token;
     uint256 public rentAmount;
@@ -36,6 +43,8 @@ contract RentPot is ReentrancyGuard {
     mapping(address member => uint256 memberIndexPlusOne) public memberIndex;
     mapping(uint256 cycle => mapping(address member => uint256 amount)) public contributed;
     mapping(uint256 cycle => uint256 amount) public cycleTotal;
+    /// @dev Cumulative pull refunds claimed for cycle k; fully refunded when equal to cycleTotal[k].
+    mapping(uint256 cycle => uint256 amount) public cycleRefundedTotal;
     mapping(uint256 cycle => mapping(address member => bool claimed)) public refunded;
     mapping(uint256 cycle => CycleStatus status) public cycleStatus;
     mapping(uint256 cycle => uint256 timestamp) public fundedAt;
@@ -62,6 +71,7 @@ contract RentPot is ReentrancyGuard {
     error RefundNotReady();
     error CycleNotFailed();
     error RefundAlreadyClaimed();
+    error CycleExpired();
 
     event MemberJoined(address indexed member, uint256 memberIndex);
     event LandlordClaimed(address indexed landlord);
@@ -77,6 +87,7 @@ contract RentPot is ReentrancyGuard {
 
     function join(bytes32 code) external {}
     function claimLandlord(bytes32 code) external {}
+    /// @dev Revert with CycleExpired when block.timestamp > dueDate + refundAfter.
     function contribute(uint256 amount) external nonReentrant {}
     function withdraw(uint256 amount) external nonReentrant {}
     function release(uint256 cycle) external nonReentrant {}
@@ -97,5 +108,5 @@ contract RentPot is ReentrancyGuard {
 
     function currentCycle() external view returns (uint256 cycle) {}
 
-    function nextActionFor(address account) external view returns (uint8 action) {}
+    function nextActionFor(address account) external view returns (NextAction action) {}
 }
