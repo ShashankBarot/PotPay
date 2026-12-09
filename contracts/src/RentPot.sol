@@ -187,6 +187,14 @@ contract RentPot is ReentrancyGuard {
             emit PotActivated(memberCount, landlord);
         }
     }
+
+    function shareOf(address account, uint256 total) public view returns (uint256) {
+        if (!isMember[account]) revert NotMember();
+        uint256 share = total / memberTarget;
+        if (memberIndex[account] == 1) share += total % memberTarget;
+        return share;
+    }
+
     /// @dev Revert with CycleExpired when block.timestamp > dueDate + refundAfter.
     function contribute(uint256 amount) external nonReentrant {
         if (!isMember[msg.sender]) revert NotMember();
@@ -198,8 +206,7 @@ contract RentPot is ReentrancyGuard {
         uint256 dueDate = firstDue + cycle * period;
         if (block.timestamp > dueDate + refundAfter) revert CycleExpired();
 
-        uint256 share = rentAmount / memberTarget;
-        if (memberIndex[msg.sender] == 1) share += rentAmount % memberTarget;
+        uint256 share = shareOf(msg.sender, rentAmount);
         uint256 alreadyContributed = contributed[cycle][msg.sender];
         if (amount > share - alreadyContributed) revert ShareExceeded();
 
@@ -245,7 +252,12 @@ contract RentPot is ReentrancyGuard {
         external
         view
         returns (bool joined, uint256 share, uint256 currentContribution, uint256 cycleIndex)
-    {}
+    {
+        joined = isMember[account];
+        if (joined) share = shareOf(account, rentAmount);
+        cycleIndex = settledCycles;
+        if (cycleIndex < cycles) currentContribution = contributed[cycleIndex][account];
+    }
 
     function currentCycle() external view returns (uint256 cycle) {}
 

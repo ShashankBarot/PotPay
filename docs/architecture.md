@@ -638,6 +638,14 @@ refunds claimed for cycle `k`. The accounting invariant is: the token balance he
 equals the sum of `cycleTotal[k] - cycleRefundedTotal[k]` across all non-Released cycles;
 Released cycles are excluded because their rent was paid to the landlord.
 
+### 9 December 2026 — Canonical share calculation
+
+`shareOf(address account, uint256 total)` is the single share calculation: each member gets
+`total / memberTarget`, and member #1 (the creator) also gets `total % memberTarget`. It
+reverts with `NotMember` for non-members. Rent contributions and `memberStatus` use this
+view; DepositEscrow's deposit flow uses `rentPot.shareOf(account, depositAmount)` as its share
+source. This guarantees the shares sum to the requested total for any total and member count.
+
 #### DepositEscrow interface and storage
 
 ```solidity

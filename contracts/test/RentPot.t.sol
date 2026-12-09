@@ -583,3 +583,69 @@ contract RentPotConstructorValidationTest {
         params.landlordCodeHash = CODE_HASH;
     }
 }
+
+contract RentPotShareTest {
+    Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+    address private constant CREATOR = address(0xA11CE);
+    bytes32 private constant JOIN_CODE = bytes32(uint256(0x1234));
+
+    function setUp() public {
+        vm.warp(1_800_000_000);
+    }
+
+    function testSharesSumExactlyForSeveralTotalsAndMemberCounts() public {
+        uint256[7] memory totals = [uint256(1), 2, 3, 5, 7, 101, 1_000_003];
+
+        for (uint256 target = 2; target <= 5; ++target) {
+            RentPot pot = new RentPot(CREATOR, _params(target));
+            for (uint256 i = 1; i < target; ++i) {
+                vm.prank(address(uint160(0x1000 + i)));
+                pot.join(JOIN_CODE);
+            }
+
+            for (uint256 totalIndex; totalIndex < totals.length; ++totalIndex) {
+                uint256 shareSum;
+                for (uint256 memberIndex; memberIndex < target; ++memberIndex) {
+                    shareSum += pot.shareOf(pot.members(memberIndex), totals[totalIndex]);
+                }
+                require(shareSum == totals[totalIndex], "shares must sum to total");
+            }
+        }
+    }
+
+    function testShareOfRejectsNonMember() public {
+        RentPot pot = new RentPot(CREATOR, _params(2));
+        vm.expectRevert(RentPot.NotMember.selector);
+        pot.shareOf(address(0xBAD), 100);
+    }
+
+    function testMemberStatusUsesShareOfAndCurrentCycle() public {
+        RentPot pot = new RentPot(CREATOR, _params(3));
+        (bool joined, uint256 share, uint256 currentContribution, uint256 cycleIndex) = pot.memberStatus(CREATOR);
+        require(joined, "creator joined");
+        require(share == pot.shareOf(CREATOR, pot.rentAmount()), "share from shareOf");
+        require(currentContribution == 0, "no current contribution");
+        require(cycleIndex == 0, "first unsettled cycle");
+
+        (joined, share,, cycleIndex) = pot.memberStatus(address(0xBAD));
+        require(!joined && share == 0 && cycleIndex == 0, "non-member status");
+    }
+
+    function _params(uint256 target) private view returns (RentPot.RentParams memory params) {
+        params.token = address(0xF00D);
+        params.rentAmount = 101;
+        params.cycles = 3;
+        params.period = 120;
+        params.firstDue = block.timestamp + 120;
+        params.grace = 30;
+        params.cancelWindow = 30;
+        params.refundAfter = 60;
+        params.memberTarget = target;
+        params.joinCodeHash = keccak256(abi.encodePacked(JOIN_CODE));
+        params.landlordCodeHash = keccak256("landlord");
+        params.claimWindow = 1;
+        params.disputeWindow = 1;
+        params.mediatorTimeout = 1;
+        params.mediator = address(0xCAFE);
+    }
+}
