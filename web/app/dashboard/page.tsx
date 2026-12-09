@@ -1,0 +1,355 @@
+"use client";
+
+import React, { Suspense } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import {
+  AlertCircle,
+  Clock,
+  FileText,
+  Link2,
+  Plus,
+  RefreshCw,
+} from "lucide-react";
+import { useAuth } from "@/lib/auth/useAuth";
+import type { RentPotMock } from "@/lib/mock-data";
+import { usePotStore } from "@/lib/pot-store";
+import {
+  formatInr,
+  formatUsdc,
+  inrToUsdc,
+  NETWORK_FEE_TEXT,
+} from "@/lib/rate";
+
+function potCycleTotalInr(pot: RentPotMock): number {
+  return pot.members.reduce((sum, m) => sum + m.contributedInr, 0);
+}
+
+function getNextAction(pot: RentPotMock, userEmail?: string) {
+  const userSlot = userEmail
+    ? pot.members.find((m) => m.email.toLowerCase() === userEmail.toLowerCase())
+    : pot.members.find((m) => m.contributedInr < m.shareInr);
+
+  if (pot.cycleStatus === "Released" && pot.latestReceiptId) {
+    return {
+      label: "View receipt",
+      href: `/receipts/${pot.latestReceiptId}`,
+      primary: false,
+    };
+  }
+  if (pot.cycleStatus === "Funded") {
+    return {
+      label: "Open release view",
+      href: `/pots/${pot.id}`,
+      primary: true,
+    };
+  }
+  if (userSlot && userSlot.contributedInr < userSlot.shareInr) {
+    const owed = userSlot.shareInr - userSlot.contributedInr;
+    return {
+      label: `Pay ${formatInr(owed)}`,
+      href: `/pots/${pot.id}/pay`,
+      primary: true,
+    };
+  }
+  if (pot.status === "Draft") {
+    return {
+      label: "Share invites",
+      href: `/pots/${pot.id}`,
+      primary: false,
+    };
+  }
+  return {
+    label: "Open pot",
+    href: `/pots/${pot.id}`,
+    primary: false,
+  };
+}
+
+function DashboardContent() {
+  const { user } = useAuth();
+  const { pots, receipts } = usePotStore();
+  const searchParams = useSearchParams();
+  const stateOverride = searchParams.get("state");
+
+  if (stateOverride === "loading") {
+    return (
+      <section className="py-6 flex flex-col gap-6" aria-busy="true">
+        <div className="flex items-center justify-between gap-4">
+          <div className="skeleton-bar h-8 w-40" />
+          <div className="skeleton-bar h-12 w-32" />
+        </div>
+        <div className="entry p-5 flex flex-col gap-4">
+          <div className="skeleton-bar h-6 w-48" />
+          <div className="skeleton-bar h-4 w-64" />
+          <div className="skeleton-bar h-3 w-full" />
+          <div className="skeleton-bar h-12 w-full" />
+        </div>
+        <div className="entry p-5 flex flex-col gap-4">
+          <div className="skeleton-bar h-6 w-44" />
+          <div className="skeleton-bar h-4 w-56" />
+          <div className="skeleton-bar h-3 w-full" />
+        </div>
+      </section>
+    );
+  }
+
+  if (stateOverride === "error") {
+    return (
+      <section className="py-6 flex flex-col gap-6">
+        <div className="entry p-6 flex flex-col gap-4">
+          <div className="flex items-center gap-2 text-[var(--color-error)]">
+            <AlertCircle size={20} aria-hidden="true" />
+            <h1 className="section-heading">Could not load rent pots</h1>
+          </div>
+          <p className="text-sm text-[var(--color-ink-2)]">
+            The chain RPC did not respond in time. Check your network selection and reload the ledger.
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <Link href="/dashboard" className="btn btn-primary">
+              <RefreshCw size={16} aria-hidden="true" />
+              <span>Retry</span>
+            </Link>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  if (stateOverride === "empty" || pots.length === 0) {
+    return (
+      <section className="py-6 flex flex-col gap-6">
+        <div className="flex flex-col gap-2">
+          <h1 className="page-title">My rent pots</h1>
+          <p className="text-sm text-[var(--color-muted)]">
+            No active rent pots yet. Start one for your flat or open a roommate invite link.
+          </p>
+        </div>
+
+        <div className="entry p-6 flex flex-col gap-4">
+          <p className="text-sm text-[var(--color-ink-2)]">
+            Every pot tracks roommate shares in rupees, holds rent until the due date, and pays the landlord with {NETWORK_FEE_TEXT}.
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <Link href="/pots/new" className="btn btn-primary">
+              <Plus size={16} aria-hidden="true" />
+              <span>Create pot</span>
+            </Link>
+            <Link
+              href="/join?pot=indiranagar-4bhk&role=roommate&code=RM-IND-402"
+              className="btn"
+            >
+              <Link2 size={16} aria-hidden="true" />
+              <span>Join with link</span>
+            </Link>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="py-6 flex flex-col gap-7">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="flex flex-col gap-1">
+          <h1 className="page-title">My rent pots</h1>
+          <p className="text-sm text-[var(--color-muted)]">
+            {user
+              ? `Signed in as ${user.name}`
+              : "Previewing sample roommate ledger"}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Link
+            href="/join?pot=indiranagar-4bhk&role=roommate&code=RM-IND-402"
+            className="btn btn-sm"
+          >
+            <Link2 size={15} aria-hidden="true" />
+            <span>Join</span>
+          </Link>
+          <Link href="/pots/new" className="btn btn-primary btn-sm">
+            <Plus size={15} aria-hidden="true" />
+            <span>Create pot</span>
+          </Link>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-4">
+        {pots.map((pot) => {
+          const totalFunded = potCycleTotalInr(pot);
+          const pct = Math.min(
+            100,
+            Math.round((totalFunded / Math.max(1, pot.rentInr)) * 100)
+          );
+          const nextAction = getNextAction(pot, user?.email);
+
+          const statusPillClass =
+            pot.cycleStatus === "Released" || pot.cycleStatus === "Funded"
+              ? "pill pill-green"
+              : pot.status === "Draft"
+              ? "pill"
+              : "pill pill-accent";
+
+          const statusLabel =
+            pot.status === "Draft"
+              ? "Waiting for joins"
+              : pot.cycleStatus === "Open"
+              ? "Funding"
+              : pot.cycleStatus;
+
+          return (
+            <article key={pot.id} className="entry">
+              <div className="p-5 flex flex-col gap-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <Link
+                      href={`/pots/${pot.id}`}
+                      className="font-medium text-lg text-[var(--color-ink)] hover:underline block"
+                    >
+                      {pot.name}
+                    </Link>
+                    <p className="text-sm text-[var(--color-muted)] mt-0.5">
+                      {pot.addressLine}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                    <span className={statusPillClass}>{statusLabel}</span>
+                    {pot.lateFlag && (
+                      <span className="pill pill-error">Late after grace</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="num text-base font-medium text-[var(--color-ink)]">
+                      {formatInr(totalFunded)} of {formatInr(pot.rentInr)}
+                    </span>
+                    <span className="num text-xs text-[var(--color-muted)]">
+                      {formatUsdc(inrToUsdc(totalFunded))} of{" "}
+                      {formatUsdc(inrToUsdc(pot.rentInr))}
+                    </span>
+                  </div>
+                  <div
+                    className="h-2 w-full rounded-[var(--radius-pill)] bg-[var(--color-paper-3)] overflow-hidden"
+                    role="progressbar"
+                    aria-valuenow={pct}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-label={`${pot.name} funding progress`}
+                  >
+                    <div
+                      className="h-full w-full transition-transform duration-200"
+                      style={{
+                        transform: `scaleX(${pct / 100})`,
+                        transformOrigin: "left",
+                        backgroundColor:
+                          pct >= 100
+                            ? "var(--color-green)"
+                            : "var(--color-accent)",
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <div className="ruled text-xs text-[var(--color-muted)]">
+                  <div className="py-2.5 flex items-center justify-between gap-3">
+                    <span>
+                      Cycle {pot.cycleNumber} of {pot.totalCycles}
+                    </span>
+                    <span className="inline-flex items-center gap-1 num text-[var(--color-ink-2)]">
+                      <Clock size={13} aria-hidden="true" />
+                      <span>{pot.countdownLabel}</span>
+                    </span>
+                  </div>
+                  <div className="py-2.5 flex items-center justify-between gap-3">
+                    <span>Landlord: {pot.landlordName}</span>
+                    <span className="num">{NETWORK_FEE_TEXT}</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <Link
+                    href={nextAction.href}
+                    className={
+                      nextAction.primary
+                        ? "btn btn-primary flex-1"
+                        : "btn flex-1"
+                    }
+                  >
+                    <span>{nextAction.label}</span>
+                  </Link>
+                  <Link href={`/pots/${pot.id}`} className="btn">
+                    Details
+                  </Link>
+                </div>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+
+      <section className="flex flex-col gap-3" aria-labelledby="receipts-heading">
+        <div className="flex items-baseline justify-between gap-3">
+          <h2 id="receipts-heading" className="section-heading">
+            Recent receipts
+          </h2>
+          <span className="num text-xs text-[var(--color-muted)]">
+            {receipts.length} settled
+          </span>
+        </div>
+
+        <div className="ruled">
+          {receipts.slice(0, 4).map((receipt) => (
+            <Link
+              key={receipt.id}
+              href={`/receipts/${receipt.id}`}
+              className="py-3 flex items-center justify-between gap-3 hover:bg-[var(--color-paper-2)] px-2 -mx-2 rounded-[var(--radius-pill)] transition-colors"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <FileText
+                  size={16}
+                  className="text-[var(--color-muted)] shrink-0"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-[var(--color-ink)] truncate">
+                    {receipt.potName}
+                  </div>
+                  <div className="text-xs text-[var(--color-muted)]">
+                    <span className="num">{receipt.receiptNumber}</span>{" "}
+                    <span>Cycle {receipt.cycleNumber}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="text-right shrink-0">
+                <div className="num text-sm font-medium text-[var(--color-ink)]">
+                  {formatInr(receipt.amountInr)}
+                </div>
+                <div className="text-xs text-[var(--color-muted)]">
+                  {receipt.late ? "Late flag" : "On time"}
+                </div>
+              </div>
+            </Link>
+          ))}
+        </div>
+      </section>
+    </section>
+  );
+}
+
+export default function DashboardPage() {
+  return (
+    <Suspense
+      fallback={
+        <section className="py-6 flex flex-col gap-4">
+          <div className="skeleton-bar h-8 w-40" />
+          <div className="skeleton-bar h-48 w-full" />
+        </section>
+      }
+    >
+      <DashboardContent />
+    </Suspense>
+  );
+}
