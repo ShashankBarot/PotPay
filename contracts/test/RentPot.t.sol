@@ -43,6 +43,7 @@ contract RentPotJoinTest {
     event LandlordClaimed(address indexed landlord);
     event PotActivated(uint256 memberCount, address indexed landlord);
     event Contributed(uint256 indexed cycle, address indexed member, uint256 amount, uint256 cycleTotal);
+    event Withdrawn(uint256 indexed cycle, address indexed member, uint256 amount, uint256 cycleTotal);
 
     RentPot private pot;
     RentPotTestToken private token;
@@ -352,6 +353,104 @@ contract RentPotJoinTest {
         require(pot.fundedAt(0) == lastShareTime, "funded timestamp");
     }
 
+    function testWithdrawRequiresMembership() public {
+        _activatePot();
+        _mintAndApprove(ROOMMATE_THREE, 1);
+
+        vm.expectRevert(RentPot.NotMember.selector);
+        vm.prank(ROOMMATE_THREE);
+        pot.withdraw(1);
+    }
+
+    function testWithdrawRequiresActivePot() public {
+        vm.prank(ROOMMATE_ONE);
+        pot.join(JOIN_CODE);
+        _mintAndApprove(ROOMMATE_ONE, 1);
+
+        vm.expectRevert(RentPot.PotNotActive.selector);
+        vm.prank(ROOMMATE_ONE);
+        pot.withdraw(1);
+    }
+
+    function testWithdrawRejectsZeroAmount() public {
+        _activatePot();
+        vm.expectRevert(RentPot.InvalidAmount.selector);
+        vm.prank(ROOMMATE_ONE);
+        pot.withdraw(0);
+    }
+
+    function testWithdrawCannotExceedCallersContribution() public {
+        _activatePot();
+        _contribute(ROOMMATE_ONE, 1);
+
+        vm.expectRevert(RentPot.NothingToWithdraw.selector);
+        vm.prank(ROOMMATE_TWO);
+        pot.withdraw(1);
+    }
+
+    function testWithdrawUpdatesLedgersAndReturnsTokens() public {
+        _activatePot();
+        _contribute(ROOMMATE_ONE, 100);
+        uint256 balanceBefore = token.balanceOf(ROOMMATE_ONE);
+
+        vm.expectEmit(true, true, false, true, address(pot));
+        emit Withdrawn(0, ROOMMATE_ONE, 40, 60);
+        vm.prank(ROOMMATE_ONE);
+        pot.withdraw(40);
+
+        require(pot.contributed(0, ROOMMATE_ONE) == 60, "member ledger");
+        require(pot.cycleTotal(0) == 60, "cycle ledger");
+        require(token.balanceOf(ROOMMATE_ONE) == balanceBefore + 40, "tokens returned");
+    }
+
+    function testWithdrawWorksOneSecondBeforeCancelDeadline() public {
+        _activatePot();
+        _contribute(ROOMMATE_ONE, 1);
+        uint256 deadline = pot.firstDue() - pot.cancelWindow();
+        vm.warp(deadline - 1);
+
+        vm.prank(ROOMMATE_ONE);
+        pot.withdraw(1);
+        require(pot.contributed(0, ROOMMATE_ONE) == 0, "withdraw before deadline");
+    }
+
+    function testWithdrawRevertsAtCancelDeadline() public {
+        _activatePot();
+        _contribute(ROOMMATE_ONE, 1);
+        vm.warp(pot.firstDue() - pot.cancelWindow());
+
+        vm.expectRevert(RentPot.WithdrawalWindowClosed.selector);
+        vm.prank(ROOMMATE_ONE);
+        pot.withdraw(1);
+    }
+
+    function testWithdrawRevertsOneSecondAfterCancelDeadline() public {
+        _activatePot();
+        _contribute(ROOMMATE_ONE, 1);
+        vm.warp(pot.firstDue() - pot.cancelWindow() + 1);
+
+        vm.expectRevert(RentPot.WithdrawalWindowClosed.selector);
+        vm.prank(ROOMMATE_ONE);
+        pot.withdraw(1);
+    }
+
+    function testWithdrawClearsFundedAtWhenCycleBecomesUnderfunded() public {
+        _activatePot();
+        uint256 creatorShare = pot.rentAmount() / 3 + pot.rentAmount() % 3;
+        uint256 roommateShare = pot.rentAmount() / 3;
+        _contribute(CREATOR, creatorShare);
+        _contribute(ROOMMATE_ONE, roommateShare);
+        _contribute(ROOMMATE_TWO, roommateShare);
+        require(pot.fundedAt(0) != 0, "cycle initially funded");
+        vm.warp(pot.firstDue() - pot.cancelWindow() - 1);
+
+        vm.prank(ROOMMATE_ONE);
+        pot.withdraw(1);
+
+        require(pot.cycleTotal(0) == pot.rentAmount() - 1, "cycle underfunded");
+        require(pot.fundedAt(0) == 0, "funded timestamp cleared");
+    }
+
     function _activatePot() private {
         vm.prank(ROOMMATE_ONE);
         pot.join(JOIN_CODE);
@@ -365,6 +464,12 @@ contract RentPotJoinTest {
         token.mint(member, amount);
         vm.prank(member);
         token.approve(address(pot), amount);
+    }
+
+    function _contribute(address member, uint256 amount) private {
+        _mintAndApprove(member, amount);
+        vm.prank(member);
+        pot.contribute(amount);
     }
 
     function _countEvents(Vm.Log[] memory logs, address emitter, bytes32 topic) private pure returns (uint256 count) {

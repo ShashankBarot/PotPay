@@ -210,7 +210,27 @@ contract RentPot is ReentrancyGuard {
         token.safeTransferFrom(msg.sender, address(this), amount);
         emit Contributed(cycle, msg.sender, amount, cycleTotal[cycle]);
     }
-    function withdraw(uint256 amount) external nonReentrant {}
+    function withdraw(uint256 amount) external nonReentrant {
+        if (!isMember[msg.sender]) revert NotMember();
+        if (potStatus != PotStatus.Active) revert PotNotActive();
+        if (amount == 0) revert InvalidAmount();
+
+        uint256 cycle = settledCycles;
+        if (cycle >= cycles || cycleStatus[cycle] != CycleStatus.Open) revert WrongCycle();
+        uint256 dueDate = firstDue + cycle * period;
+        uint256 withdrawalDeadline = dueDate - cancelWindow;
+        if (block.timestamp >= withdrawalDeadline) revert WithdrawalWindowClosed();
+
+        uint256 memberContribution = contributed[cycle][msg.sender];
+        if (amount > memberContribution) revert NothingToWithdraw();
+
+        contributed[cycle][msg.sender] = memberContribution - amount;
+        cycleTotal[cycle] -= amount;
+        if (cycleTotal[cycle] < rentAmount) fundedAt[cycle] = 0;
+
+        token.safeTransfer(msg.sender, amount);
+        emit Withdrawn(cycle, msg.sender, amount, cycleTotal[cycle]);
+    }
     function release(uint256 cycle) external nonReentrant {}
     function markFailed(uint256 cycle) external {}
     function claimRefund(uint256 cycle) external nonReentrant {}
