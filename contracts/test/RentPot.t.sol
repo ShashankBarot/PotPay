@@ -951,6 +951,115 @@ contract RentPotRefundReentrancyTest {
     }
 }
 
+contract RentPotNextActionTest {
+    Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+    address private constant CREATOR = address(0xA11CE);
+    address private constant MEMBER = address(0xB0B);
+    address private constant OUTSIDER = address(0xB0C);
+    address private constant LANDLORD = address(0xD00D);
+    bytes32 private constant JOIN_CODE = bytes32(uint256(0x1234));
+    bytes32 private constant LANDLORD_CODE = bytes32(uint256(0x5678));
+
+    function testDraftNonmemberHintTable() public {
+        vm.warp(1_800_000_000);
+        uint256[2] memory targets = [uint256(2), 3];
+        RentPot.NextAction[2] memory expected = [RentPot.NextAction.ClaimLandlord, RentPot.NextAction.JoinPot];
+        for (uint256 i; i < targets.length; ++i) {
+            RentPot pot = new RentPot(CREATOR, _params(address(0xF00D), targets[i], 2));
+            if (targets[i] == 2) {
+                vm.prank(MEMBER);
+                pot.join(JOIN_CODE);
+            }
+            require(pot.nextActionFor(OUTSIDER) == expected[i], "draft nonmember hint");
+        }
+    }
+
+    function testMemberContributeAndWithdrawHints() public {
+        vm.warp(1_800_000_000);
+        RentPotTestToken token = new RentPotTestToken();
+        RentPot pot = new RentPot(CREATOR, _params(address(token), 2, 2));
+        _activate(pot);
+        require(pot.nextActionFor(MEMBER) == RentPot.NextAction.Contribute, "contribute action");
+        token.mint(MEMBER, 50);
+        vm.prank(MEMBER);
+        token.approve(address(pot), 50);
+        vm.prank(MEMBER);
+        pot.contribute(50);
+        require(pot.nextActionFor(MEMBER) == RentPot.NextAction.Withdraw, "withdraw action");
+    }
+
+    function testFundedDueCycleReturnsTriggerReleaseHint() public {
+        vm.warp(1_800_000_000);
+        RentPotTestToken token = new RentPotTestToken();
+        RentPot pot = new RentPot(CREATOR, _params(address(token), 2, 2));
+        _activate(pot);
+        token.mint(CREATOR, 50);
+        token.mint(MEMBER, 50);
+        vm.prank(CREATOR); token.approve(address(pot), 50);
+        vm.prank(MEMBER); token.approve(address(pot), 50);
+        vm.prank(CREATOR); pot.contribute(50);
+        vm.prank(MEMBER); pot.contribute(50);
+        vm.warp(pot.firstDue());
+        require(pot.nextActionFor(MEMBER) == RentPot.NextAction.TriggerRelease, "release action");
+    }
+
+    function testClaimRefundHintAfterFailedCycleCompletesPot() public {
+        vm.warp(1_800_000_000);
+        RentPotTestToken token = new RentPotTestToken();
+        RentPot pot = new RentPot(CREATOR, _params(address(token), 2, 1));
+        _activate(pot);
+        token.mint(MEMBER, 50);
+        vm.prank(MEMBER); token.approve(address(pot), 50);
+        vm.prank(MEMBER); pot.contribute(50);
+        vm.warp(pot.firstDue() + pot.refundAfter() + 1);
+        pot.markFailed(0);
+        require(pot.nextActionFor(MEMBER) == RentPot.NextAction.ClaimRefund, "claim refund action");
+        vm.prank(MEMBER); pot.claimRefund(0);
+        require(pot.nextActionFor(MEMBER) == RentPot.NextAction.None, "completed none action");
+    }
+
+    function testWaitHintAfterContributionWindowExpires() public {
+        vm.warp(1_800_000_000);
+        RentPotTestToken token = new RentPotTestToken();
+        RentPot pot = new RentPot(CREATOR, _params(address(token), 2, 2));
+        _activate(pot);
+        vm.warp(pot.firstDue() + pot.refundAfter() + 1);
+        require(pot.nextActionFor(MEMBER) == RentPot.NextAction.Wait, "wait action");
+    }
+
+    function testCycleInfoAndCurrentCycleViews() public {
+        vm.warp(1_800_000_000);
+        RentPot pot = new RentPot(CREATOR, _params(address(0xF00D), 2, 2));
+        (uint256 dueDate, uint256 total, uint256 fundedTimestamp, RentPot.CycleStatus status) = pot.cycleInfo(1);
+        require(dueDate == pot.firstDue() + pot.period(), "cycle due date");
+        require(total == 0 && fundedTimestamp == 0 && status == RentPot.CycleStatus.Open, "cycle initial data");
+        require(pot.currentCycle() == 0, "current cycle starts at zero");
+    }
+
+    function _activate(RentPot pot) private {
+        vm.prank(MEMBER); pot.join(JOIN_CODE);
+        vm.prank(LANDLORD); pot.claimLandlord(LANDLORD_CODE);
+    }
+
+    function _params(address token, uint256 target, uint256 cycleCount) private view returns (RentPot.RentParams memory p) {
+        p.token = token;
+        p.rentAmount = 100;
+        p.cycles = cycleCount;
+        p.period = 120;
+        p.firstDue = block.timestamp + 120;
+        p.grace = 30;
+        p.cancelWindow = 30;
+        p.refundAfter = 60;
+        p.memberTarget = target;
+        p.joinCodeHash = keccak256(abi.encodePacked(JOIN_CODE));
+        p.landlordCodeHash = keccak256(abi.encodePacked(LANDLORD_CODE));
+        p.mediator = address(0xCAFE);
+        p.claimWindow = 1;
+        p.disputeWindow = 1;
+        p.mediatorTimeout = 1;
+    }
+}
+
 contract RentPotShareTest {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
     address private constant CREATOR = address(0xA11CE);

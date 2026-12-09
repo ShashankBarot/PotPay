@@ -622,6 +622,18 @@ nextActionFor(address account) external view returns (NextAction action);
 `ClaimLandlord = 2`, `Contribute = 3`, `Withdraw = 4`, `TriggerRelease = 5`,
 `ClaimRefund = 6`, and `Wait = 7`.
 
+`nextActionFor` is a UI hint, not an authorization check. The UI chooses the join
+or landlord flow from the invite link. For nonmembers in Draft, it returns
+`JoinPot` while member slots remain; only when slots are full and no landlord is
+set does it return `ClaimLandlord`. For active members, priority is `Contribute`
+when share remains and the contribution cutoff has not passed, then
+`TriggerRelease` when the current cycle is funded and due, then `Withdraw` when
+the caller has a current-cycle contribution and remains inside the cancellation
+window. Otherwise it returns `ClaimRefund` if any Failed cycle has an unclaimed
+contribution, `None` for a Completed pot with nothing claimable, and `Wait` in
+all other cases. Nonmembers outside the Draft join/landlord hint may receive
+`TriggerRelease` or `ClaimRefund` where applicable.
+
 RentPot events and arguments:
 
 - `MemberJoined(address indexed member, uint256 memberIndex)`

@@ -310,7 +310,13 @@ contract RentPot is ReentrancyGuard {
         external
         view
         returns (uint256 dueDate, uint256 total, uint256 fundedTimestamp, CycleStatus status)
-    {}
+    {
+        if (cycle >= cycles) revert InvalidCycle();
+        dueDate = firstDue + cycle * period;
+        total = cycleTotal[cycle];
+        fundedTimestamp = fundedAt[cycle];
+        status = cycleStatus[cycle];
+    }
 
     function memberStatus(address account)
         external
@@ -323,7 +329,51 @@ contract RentPot is ReentrancyGuard {
         if (cycleIndex < cycles) currentContribution = contributed[cycleIndex][account];
     }
 
-    function currentCycle() external view returns (uint256 cycle) {}
+    function currentCycle() external view returns (uint256 cycle) {
+        return settledCycles;
+    }
 
-    function nextActionFor(address account) external view returns (NextAction action) {}
+    function nextActionFor(address account) external view returns (NextAction action) {
+        bool joined = isMember[account];
+        if (!joined && potStatus == PotStatus.Draft) {
+            if (memberCount < memberTarget) return NextAction.JoinPot;
+            if (landlord == address(0)) return NextAction.ClaimLandlord;
+            return NextAction.Wait;
+        }
+
+        if (joined && potStatus == PotStatus.Active && settledCycles < cycles) {
+            uint256 cycle = settledCycles;
+            if (cycleStatus[cycle] == CycleStatus.Open) {
+                uint256 share = shareOf(account, rentAmount);
+                uint256 memberContribution = contributed[cycle][account];
+                uint256 dueDate = firstDue + cycle * period;
+                if (memberContribution < share && block.timestamp <= dueDate + refundAfter) {
+                    return NextAction.Contribute;
+                }
+                if (cycleTotal[cycle] == rentAmount && block.timestamp >= dueDate) {
+                    return NextAction.TriggerRelease;
+                }
+                if (memberContribution > 0 && block.timestamp < dueDate - cancelWindow) {
+                    return NextAction.Withdraw;
+                }
+            }
+        } else if (settledCycles < cycles) {
+            uint256 cycle = settledCycles;
+            if (cycleStatus[cycle] == CycleStatus.Open) {
+                uint256 dueDate = firstDue + cycle * period;
+                if (cycleTotal[cycle] == rentAmount && block.timestamp >= dueDate) {
+                    return NextAction.TriggerRelease;
+                }
+            }
+        }
+
+        for (uint256 cycleIndex; cycleIndex < cycles; ++cycleIndex) {
+            if (cycleStatus[cycleIndex] == CycleStatus.Failed && contributed[cycleIndex][account] > 0) {
+                return NextAction.ClaimRefund;
+            }
+        }
+
+        if (potStatus == PotStatus.Completed) return NextAction.None;
+        return NextAction.Wait;
+    }
 }
