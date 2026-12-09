@@ -83,6 +83,12 @@ contract RentPot is ReentrancyGuard {
     error InvalidFirstDue();
     error InvalidRefundGrace();
     error InvalidCancelWindow();
+    error InvalidMediator();
+    error MediatorIsCreator();
+    error InvalidClaimWindow();
+    error InvalidDisputeWindow();
+    error InvalidMediatorTimeout();
+    error MediatorCannotClaim();
     error Unauthorized();
     error InvalidInviteCode();
     error InviteAlreadyUsed();
@@ -129,6 +135,11 @@ contract RentPot is ReentrancyGuard {
         if (params.firstDue <= block.timestamp) revert InvalidFirstDue();
         if (params.refundAfter <= params.grace) revert InvalidRefundGrace();
         if (params.cancelWindow >= params.period) revert InvalidCancelWindow();
+        if (params.mediator == address(0)) revert InvalidMediator();
+        if (params.mediator == creator) revert MediatorIsCreator();
+        if (params.claimWindow == 0) revert InvalidClaimWindow();
+        if (params.disputeWindow == 0) revert InvalidDisputeWindow();
+        if (params.mediatorTimeout == 0) revert InvalidMediatorTimeout();
 
         token = IERC20(params.token);
         rentAmount = params.rentAmount;
@@ -157,6 +168,7 @@ contract RentPot is ReentrancyGuard {
 
     function join(bytes32 code) external {
         if (potStatus != PotStatus.Draft) revert PotNotDraft();
+        if (msg.sender == mediator) revert MediatorCannotClaim();
         if (keccak256(abi.encodePacked(code)) != joinCodeHash) revert InvalidInviteCode();
         if (isMember[msg.sender]) revert MemberAlreadyJoined();
         if (msg.sender == landlord) revert LandlordIsMember();
@@ -175,6 +187,7 @@ contract RentPot is ReentrancyGuard {
     }
     function claimLandlord(bytes32 code) external {
         if (potStatus != PotStatus.Draft) revert PotNotDraft();
+        if (msg.sender == mediator) revert MediatorCannotClaim();
         if (landlord != address(0)) revert LandlordAlreadyClaimed();
         if (keccak256(abi.encodePacked(code)) != landlordCodeHash) revert InvalidInviteCode();
         if (isMember[msg.sender]) revert LandlordIsMember();

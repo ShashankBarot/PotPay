@@ -158,6 +158,20 @@ contract RentPotJoinTest {
         pot.claimLandlord(bytes32(uint256(0x9999)));
     }
 
+    function testMediatorCannotJoin() public {
+        address mediator = pot.mediator();
+        vm.expectRevert(RentPot.MediatorCannotClaim.selector);
+        vm.prank(mediator);
+        pot.join(JOIN_CODE);
+    }
+
+    function testMediatorCannotClaimLandlord() public {
+        address mediator = pot.mediator();
+        vm.expectRevert(RentPot.MediatorCannotClaim.selector);
+        vm.prank(mediator);
+        pot.claimLandlord(LANDLORD_CODE);
+    }
+
     function testClaimLandlordCanOnlyBeClaimedOnce() public {
         vm.expectEmit(true, false, false, false, address(pot));
         emit LandlordClaimed(LANDLORD);
@@ -560,6 +574,41 @@ contract RentPotConstructorValidationTest {
         new RentPot(CREATOR, params);
     }
 
+    function testConstructorRejectsZeroMediator() public {
+        RentPot.RentParams memory params = _validParams();
+        params.mediator = address(0);
+        vm.expectRevert(RentPot.InvalidMediator.selector);
+        new RentPot(CREATOR, params);
+    }
+
+    function testConstructorRejectsMediatorEqualToCreator() public {
+        RentPot.RentParams memory params = _validParams();
+        params.mediator = CREATOR;
+        vm.expectRevert(RentPot.MediatorIsCreator.selector);
+        new RentPot(CREATOR, params);
+    }
+
+    function testConstructorRequiresClaimWindow() public {
+        RentPot.RentParams memory params = _validParams();
+        params.claimWindow = 0;
+        vm.expectRevert(RentPot.InvalidClaimWindow.selector);
+        new RentPot(CREATOR, params);
+    }
+
+    function testConstructorRequiresDisputeWindow() public {
+        RentPot.RentParams memory params = _validParams();
+        params.disputeWindow = 0;
+        vm.expectRevert(RentPot.InvalidDisputeWindow.selector);
+        new RentPot(CREATOR, params);
+    }
+
+    function testConstructorRequiresMediatorTimeout() public {
+        RentPot.RentParams memory params = _validParams();
+        params.mediatorTimeout = 0;
+        vm.expectRevert(RentPot.InvalidMediatorTimeout.selector);
+        new RentPot(CREATOR, params);
+    }
+
     function testDemoTimerConfigurationPassesValidation() public {
         RentPot.RentParams memory params = _validParams();
         params.period = 120;
@@ -581,6 +630,10 @@ contract RentPotConstructorValidationTest {
         params.memberTarget = 2;
         params.joinCodeHash = CODE_HASH;
         params.landlordCodeHash = CODE_HASH;
+        params.mediator = address(0xCAFE);
+        params.claimWindow = 30 days;
+        params.disputeWindow = 7 days;
+        params.mediatorTimeout = 14 days;
     }
 }
 
