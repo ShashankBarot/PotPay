@@ -770,3 +770,10 @@ Both `release(k)` and `markFailed(k)` advance `settledCycles` exactly once after
 settling the current cycle. `contribute` and `withdraw` always use that cursor,
 so after either settlement they apply only to cycle `k + 1`; earlier cycle
 ledgers remain unchanged and later cycles cannot be prepaid.
+
+### 9 December 2026 — Foundry scenarios S1–S9
+
+`contracts/test/Scenarios.t.sol` covers S1–S9 with balance assertions and event checks:
+three-cycle rent release; a default and pull recovery; cancellation timing; a late but fully
+funded receipt; clean deposit refund; deduction without dispute; mediator resolution; invalid
+and repeated invite claims; and exact share totals when rent is indivisible.
