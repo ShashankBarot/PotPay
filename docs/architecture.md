@@ -587,9 +587,23 @@ The constructor initializes the configuration and automatically registers `creat
 until the target is full; a member cannot claim another slot. The landlord code is claimable
 once, and the landlord must not equal any member.
 
-Factory note: when implemented, `PotFactory.createRentPot` must pass its caller as the
-constructor's `creator` argument (equivalent to `new RentPot(msg.sender, params)`). RentPot
-must use this explicit argument for creator membership and must not infer the creator itself.
+`PotFactory.createRentPot` passes its caller as the constructor's `creator` argument
+(equivalent to `new RentPot(msg.sender, params)`). RentPot uses this explicit argument for
+creator membership and does not infer the creator itself.
+
+### 9 December 2026 — Off-chain metadata hashes
+
+Compute both hashes off-chain. `landlordNameHash = keccak256(abi.encodePacked(string name,
+bytes32 salt))`, using the exact UTF-8 name bytes followed by the 32-byte salt. `reasonHash` is
+`keccak256` of the deduction note's UTF-8 bytes. Only these hashes are stored on-chain; names,
+salts, and deduction notes remain off-chain.
+
+### 9 December 2026 — Factory lookup views
+
+`PotFactory` exposes `escrowOf(address pot) public view returns (address)`,
+`potCount() external view returns (uint256)`, and
+`potAt(uint256 index) external view returns (address)`. `potAt` reverts with
+`InvalidPotIndex` when `index >= potCount()`.
 
 ### 9 December 2026 — Factory deployment and discovery
 

@@ -9,9 +9,11 @@ contract PotFactory {
     address public immutable allowedToken;
 
     mapping(address account => address[] pots) private _potsOf;
+    mapping(address pot => address escrow) public escrowOf;
     address[] private _allPots;
 
     error InvalidRentParams();
+    error InvalidPotIndex();
     error WrongToken();
 
     event PotCreated(address indexed creator, address indexed pot, address indexed escrow);
@@ -33,6 +35,7 @@ contract PotFactory {
         escrow = address(deployedEscrow);
         _allPots.push(pot);
         _potsOf[msg.sender].push(pot);
+        escrowOf[pot] = escrow;
         emit PotCreated(msg.sender, pot, escrow);
     }
 
@@ -42,5 +45,14 @@ contract PotFactory {
 
     function allPots() external view returns (address[] memory pots) {
         return _allPots;
+    }
+
+    function potCount() external view returns (uint256 count) {
+        return _allPots.length;
+    }
+
+    function potAt(uint256 index) external view returns (address pot) {
+        if (index >= _allPots.length) revert InvalidPotIndex();
+        return _allPots[index];
     }
 }

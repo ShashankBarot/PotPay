@@ -19,6 +19,7 @@ contract FactoryTestToken is ERC20 {
 contract PotFactoryTest {
     FactoryVm private constant vm = FactoryVm(address(uint160(uint256(keccak256("hevm cheat code")))));
     address private constant CREATOR = address(0xA11CE);
+    address private constant OTHER_CREATOR = address(0xA11CF);
     bytes32 private constant JOIN_CODE = bytes32(uint256(0x1234));
     bytes32 private constant LANDLORD_CODE = bytes32(uint256(0x5678));
 
@@ -41,6 +42,8 @@ contract PotFactoryTest {
         require(pot.isMember(CREATOR) && pot.members(0) == CREATOR, "creator is member one");
         require(address(pot.token()) == address(token), "fixed token passed to pot");
         require(address(escrow.rentPot()) == potAddress, "escrow points to pot");
+        require(factory.escrowOf(potAddress) == escrowAddress, "escrow reverse lookup");
+        require(factory.potCount() == 1 && factory.potAt(0) == potAddress, "indexed pot lookup");
         address[] memory creatorPots = factory.potsOf(CREATOR);
         address[] memory allPots = factory.allPots();
         require(creatorPots.length == 1 && creatorPots[0] == potAddress, "creator pot registry");
@@ -51,6 +54,24 @@ contract PotFactoryTest {
         FactoryTestToken otherToken = new FactoryTestToken();
         vm.expectRevert(PotFactory.WrongToken.selector);
         factory.createRentPot(_params(address(otherToken)));
+    }
+
+    function testPotCountAndPotAtTrackMultipleCreations() public {
+        vm.prank(CREATOR);
+        (address firstPot, address firstEscrow) = factory.createRentPot(_params(address(token)));
+        vm.prank(OTHER_CREATOR);
+        (address secondPot, address secondEscrow) = factory.createRentPot(_params(address(token)));
+
+        require(firstPot != secondPot && firstEscrow != secondEscrow, "distinct deployments");
+        require(factory.potCount() == 2, "two pots counted");
+        require(factory.potAt(0) == firstPot && factory.potAt(1) == secondPot, "stable global order");
+        require(factory.escrowOf(firstPot) == firstEscrow, "first escrow lookup");
+        require(factory.escrowOf(secondPot) == secondEscrow, "second escrow lookup");
+    }
+
+    function testPotAtRejectsOutOfRangeIndex() public {
+        vm.expectRevert(PotFactory.InvalidPotIndex.selector);
+        factory.potAt(0);
     }
 
     function _params(address tokenAddress) private view returns (RentPot.RentParams memory p) {
