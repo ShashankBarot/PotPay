@@ -4,12 +4,14 @@ import React, { Suspense, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Loader2, ShieldAlert, ShieldCheck } from "lucide-react";
-import { encodeFunctionData, parseAbi } from "viem";
+import { encodeFunctionData } from "viem";
+import { rentPotAbi } from "@/lib/abi/RentPot";
 import { useAuth } from "@/lib/auth/useAuth";
-import { formatChainDate, useChainTime } from "@/lib/chainTime";
+import { formatChainDate } from "@/lib/chainTime";
+import { formatChainError } from "@/lib/errors";
 import { verifyLandlordName } from "@/lib/invite";
 import { usePotStore } from "@/lib/pot-store";
-import { computeNextActionFor } from "@/lib/pots";
+import { saveLocalPotMeta } from "@/lib/pot-types";
 import {
   formatInrFromUsdcBase,
   formatUsdcBase,
@@ -18,32 +20,27 @@ import {
 } from "@/lib/rate";
 import { NEXT_ACTION_LABELS } from "@/lib/rent-params";
 
-const JOIN_ABI = parseAbi([
-  "function join(bytes32 code)",
-  "function claimLandlord(bytes32 code)",
-]);
-
 function JoinContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const { user, address, signIn, sendTx } = useAuth();
-  const { pots, joinPotByCode } = usePotStore();
-  const chainTime = useChainTime();
+  const { pots, refreshPots } = usePotStore();
 
   const potParam = searchParams.get("pot");
-  const matchedPot = pots.find((p) => p.id === potParam) ?? pots[0];
+  const matchedPot =
+    (potParam
+      ? pots.find(
+          (p) =>
+            p.id.toLowerCase() === potParam.toLowerCase() ||
+            p.potAddress.toLowerCase() === potParam.toLowerCase()
+        )
+      : undefined) ?? pots[0];
 
   const linkRole =
     searchParams.get("role") === "landlord" ? "landlord" : "roommate";
-  const initialCode =
-    searchParams.get("code") ??
-    (linkRole === "landlord"
-      ? matchedPot.landlordSecret
-      : matchedPot.joinSecret);
-  const linkLandlordName =
-    searchParams.get("landlordName") ?? matchedPot.landlordDisplayName;
-  const linkLandlordSalt =
-    searchParams.get("landlordSalt") ?? matchedPot.landlordSalt;
+  const initialCode = searchParams.get("code") ?? "";
+  const linkLandlordName = searchParams.get("landlordName") ?? "";
+  const linkLandlordSalt = searchParams.get("landlordSalt") ?? "";
 
   const [inviteCode, setInviteCode] = useState(initialCode);
   const [emailInput, setEmailInput] = useState(
@@ -52,21 +49,43 @@ function JoinContent() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isJoining, setIsJoining] = useState(false);
 
+  if (!matchedPot) {
+    return (
+      <section className="py-6 flex flex-col gap-5">
+        <div className="flex items-center justify-between gap-3">
+          <Link href="/dashboard" className="btn btn-sm btn-ghost">
+            <ArrowLeft size={16} aria-hidden="true" />
+            <span>Dashboard</span>
+          </Link>
+        </div>
+        <div className="entry p-6 flex flex-col gap-3">
+          <h1 className="page-title">No pot found</h1>
+          <p className="text-sm text-[var(--color-muted)]">
+            Create a pot first or check that Anvil contracts are deployed and
+            the pot address in your invite link is valid.
+          </p>
+          <Link href="/pots/new" className="btn btn-primary self-start">
+            Create pot
+          </Link>
+        </div>
+      </section>
+    );
+  }
+
   const landlordHashMatches =
-    linkRole === "landlord"
+    linkRole === "landlord" && linkLandlordName && linkLandlordSalt
       ? verifyLandlordName(
           linkLandlordName,
           linkLandlordSalt as `0x${string}`,
           matchedPot.params.landlordNameHash
         )
-      : true;
+      : linkRole === "roommate";
 
   const baseShare = shareOfBaseUnits(
     matchedPot.params.rentAmount,
     matchedPot.params.memberTarget,
     2
   );
-  const nextActionHint = computeNextActionFor(matchedPot, address, chainTime);
   const firstCycleDueDate =
     matchedPot.cycles[0]?.dueDate ?? Number(matchedPot.params.firstDue);
 
@@ -76,33 +95,35 @@ function JoinContent() {
     setIsJoining(true);
 
     try {
-      if (linkRole === "landlord" && !landlordHashMatches) {
-        throw new Error(
-          "Landlord name and salt in this link do not match the on-chain landlordNameHash."
-        );
+      if (linkRole === "landlord") {
+        if (!linkLandlordName || !linkLandlordSalt) {
+          throw new Error(
+            "Landlord invite link is missing landlordName or landlordSalt."
+          );
+        }
+        if (!landlordHashMatches) {
+          throw new Error(
+            "Landlord name and salt in this link do not match on-chain landlordNameHash."
+          );
+        }
       }
 
-      let actingUser = user;
-      let actingAddr = address;
-      if (!actingUser || !actingAddr) {
+      if (!user || !address) {
         if (!emailInput.trim() || !emailInput.includes("@")) {
           throw new Error("Sign in with your email first to accept the invite.");
         }
-        actingUser = await signIn(emailInput, linkRole);
-        actingAddr =
-          linkRole === "landlord"
-            ? "0xD4097C18A3229E0154B2C887E3104F6291A07D22"
-            : "0xB8213D44E9102F77C1B8A04511E67D9203F19A4C";
+        await signIn(emailInput, linkRole);
       }
 
-      if (!/^0x[0-9a-fA-F]{64}$/.test(inviteCode.trim())) {
-        throw new Error("Invite code must be a valid 32-byte hex secret.");
+      const trimmedCode = inviteCode.trim();
+      if (!/^0x[0-9a-fA-F]{64}$/.test(trimmedCode)) {
+        throw new Error("Invite secret must be a 32-byte 0x hex value.");
       }
 
       const calldata = encodeFunctionData({
-        abi: JOIN_ABI,
+        abi: rentPotAbi,
         functionName: linkRole === "landlord" ? "claimLandlord" : "join",
-        args: [inviteCode.trim() as `0x${string}`],
+        args: [trimmedCode as `0x${string}`],
       });
 
       await sendTx([
@@ -116,21 +137,18 @@ function JoinContent() {
         },
       ]);
 
-      const { pot } = joinPotByCode({
-        potId: matchedPot.id,
-        code: inviteCode,
-        role: linkRole,
-        user: actingUser,
-        userAddress: actingAddr,
-        landlordName: linkRole === "landlord" ? linkLandlordName : undefined,
-        landlordSalt: linkRole === "landlord" ? linkLandlordSalt : undefined,
-      });
+      if (linkRole === "landlord" && linkLandlordName) {
+        saveLocalPotMeta(matchedPot.potAddress, {
+          landlordDisplayName: linkLandlordName.trim(),
+        });
+      }
 
-      router.push(linkRole === "landlord" ? "/landlord" : `/pots/${pot.id}`);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Could not join this rent pot."
+      await refreshPots();
+      router.push(
+        linkRole === "landlord" ? "/landlord" : `/pots/${matchedPot.id}`
       );
+    } catch (err) {
+      setErrorMsg(formatChainError(err));
     } finally {
       setIsJoining(false);
     }
@@ -148,7 +166,7 @@ function JoinContent() {
             {linkRole === "landlord" ? "Landlord link" : "Roommate link"}
           </span>
           <span className="pill" title="Advisory UI hint from nextActionFor()">
-            Hint: {NEXT_ACTION_LABELS[nextActionHint]}
+            Hint: {NEXT_ACTION_LABELS[matchedPot.nextAction]}
           </span>
         </div>
       </div>
@@ -159,8 +177,8 @@ function JoinContent() {
             ? `Claim landlord slot for ${matchedPot.name}`
             : `Join ${matchedPot.name}`}
         </h1>
-        <p className="text-sm text-[var(--color-muted)]">
-          {matchedPot.addressLine}
+        <p className="text-sm text-[var(--color-muted)] num">
+          {matchedPot.potAddress}
         </p>
       </div>
 
@@ -212,7 +230,7 @@ function JoinContent() {
               <span>
                 {landlordHashMatches
                   ? `Landlord name "${linkLandlordName}" + link salt verified against on-chain landlordNameHash.`
-                  : "Landlord name and salt in this invite link failed hash verification."}
+                  : "Landlord name and salt are missing or failed hash verification against landlordNameHash."}
               </span>
             </div>
           )}
@@ -232,14 +250,9 @@ function JoinContent() {
                 Landlord
               </span>
               <span className="inline-flex items-center gap-1.5 text-sm font-medium">
-                <span>{linkLandlordName}</span>
-                {matchedPot.landlordEmailVerified && (
-                  <ShieldCheck
-                    size={15}
-                    className="text-[var(--color-green)]"
-                    aria-hidden="true"
-                  />
-                )}
+                <span>
+                  {linkLandlordName || matchedPot.landlordDisplayName}
+                </span>
               </span>
             </div>
             <div className="py-3 flex items-center justify-between gap-4">
@@ -252,7 +265,7 @@ function JoinContent() {
             </div>
             <div className="py-3 flex items-center justify-between gap-4">
               <span className="text-sm text-[var(--color-muted)]">
-                Network fee
+                Demo label
               </span>
               <span className="num text-sm font-medium text-[var(--color-green)]">
                 {NETWORK_FEE_TEXT}
@@ -266,8 +279,8 @@ function JoinContent() {
             </h2>
             <ul className="ruled text-sm text-[var(--color-ink-2)]">
               <li className="py-2.5">
-                All-or-nothing release: {linkLandlordName} receives rent only
-                when every share is funded and the due date passes.
+                All-or-nothing release: the landlord receives rent only when
+                every share is funded and the due date passes.
               </li>
               <li className="py-2.5">
                 Cancel window: {String(matchedPot.params.cancelWindow)}s before
@@ -290,6 +303,7 @@ function JoinContent() {
                 id="invite-code"
                 name="inviteCode"
                 type="text"
+                placeholder="0x..."
                 value={inviteCode}
                 onChange={(e) => {
                   setInviteCode(e.target.value);
@@ -299,7 +313,7 @@ function JoinContent() {
               />
             </div>
             <p className="field-helper">
-              Hashed with keccak256 over raw 32 bytes before matching on-chain.
+              Hashed with keccak256 over raw 32 bytes on-chain.
             </p>
           </div>
 
@@ -317,7 +331,7 @@ function JoinContent() {
                   name="email"
                   type="email"
                   autoComplete="email"
-                  placeholder="isha@potpay.example"
+                  placeholder="meera@potpay.example"
                   value={emailInput}
                   onChange={(e) => {
                     setEmailInput(e.target.value);
@@ -327,7 +341,7 @@ function JoinContent() {
                 />
               </div>
               <p className="field-helper">
-                No seed phrase or gas prompt needed.
+                Maps to an unlocked Anvil account.
               </p>
             </div>
           )}

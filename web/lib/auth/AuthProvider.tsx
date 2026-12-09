@@ -3,11 +3,20 @@
 import React, {
   createContext,
   useCallback,
+  useEffect,
   useMemo,
   useState,
   useSyncExternalStore,
 } from "react";
-import { bytesToHex } from "viem";
+import {
+  getAddress,
+} from "viem";
+import {
+  createActivePublicClient,
+  createActiveWalletClient,
+} from "@/lib/chains";
+import { refreshChainTime } from "@/lib/chainTime";
+import { formatChainError } from "@/lib/errors";
 import type {
   AuthContextValue,
   AuthUser,
@@ -15,76 +24,107 @@ import type {
   UserRole,
 } from "./types";
 
-const STORAGE_KEY = "potpay.mock.auth.v1";
+const STORAGE_KEY = "potpay.anvil.auth.v1";
 const AUTH_EVENT = "potpay-auth-change";
+
+/**
+ * Anvil account 0 is reserved as deployer; accounts 1..6 map to the 6 personas.
+ * Unlocked JSON-RPC accounts only (never private keys in code).
+ */
+export const ANVIL_DEPLOYER_ADDRESS =
+  "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266" as const;
 
 export interface DemoPersona {
   user: AuthUser;
   address: `0x${string}`;
+  anvilIndex: number;
 }
 
 export const DEMO_PERSONAS: DemoPersona[] = [
   {
+    anvilIndex: 1,
     user: {
       id: "arjun",
       name: "Arjun Nair",
       email: "arjun@potpay.example",
       role: "roommate",
       emailVerified: true,
+      anvilIndex: 1,
     },
-    address: "0xA1048F29C01E4B9031A6D5E2B790C41288C2410A",
+    address: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
   },
   {
+    anvilIndex: 2,
     user: {
       id: "meera",
       name: "Meera Krishnan",
       email: "meera@potpay.example",
       role: "roommate",
       emailVerified: true,
+      anvilIndex: 2,
     },
-    address: "0xC3091B82A4410E229B7144D0182E91C504A17B20",
+    address: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
   },
   {
+    anvilIndex: 3,
     user: {
       id: "kabir",
       name: "Kabir Sen",
       email: "kabir@potpay.example",
       role: "roommate",
       emailVerified: true,
+      anvilIndex: 3,
     },
-    address: "0xE7124A09F3301C827D44B1095E20F813C4091D88",
+    address: "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
   },
   {
+    anvilIndex: 4,
     user: {
       id: "isha",
       name: "Isha Patel",
       email: "isha@potpay.example",
       role: "roommate",
       emailVerified: true,
+      anvilIndex: 4,
     },
-    address: "0xB8213D44E9102F77C1B8A04511E67D9203F19A4C",
+    address: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
   },
   {
+    anvilIndex: 5,
     user: {
       id: "rao",
       name: "Mr. Rao",
       email: "rao.landlord@potpay.example",
       role: "landlord",
       emailVerified: true,
+      anvilIndex: 5,
     },
-    address: "0xD4097C18A3229E0154B2C887E3104F6291A07D22",
+    address: "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",
   },
   {
+    anvilIndex: 6,
     user: {
       id: "mediator",
-      name: "Demo Mediator",
+      name: "Mediator",
       email: "mediator@potpay.example",
       role: "mediator",
       emailVerified: true,
+      anvilIndex: 6,
     },
-    address: "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+    address: "0x976EA74026E726554dB657fA54763abd0C3a0aa9",
   },
 ];
+
+export const MEDIATOR_PERSONA = DEMO_PERSONAS[5];
+
+export function getPersonaNameByAddress(
+  address?: string | null
+): string | undefined {
+  if (!address) return undefined;
+  const lower = address.toLowerCase();
+  return DEMO_PERSONAS.find((p) => p.address.toLowerCase() === lower)?.user
+    .name;
+}
 
 let cachedRawSession: string | null = null;
 let cachedParsedSession: DemoPersona | null = null;
@@ -141,16 +181,6 @@ function writeStoredSession(session: DemoPersona | null) {
   }
 }
 
-function deriveSyntheticAddress(email: string): `0x${string}` {
-  let hash = 2166136261;
-  for (let i = 0; i < email.length; i += 1) {
-    hash ^= email.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  const chunk = (hash >>> 0).toString(16).padStart(8, "0");
-  return `0x${chunk.repeat(5).slice(0, 40)}` as `0x${string}`;
-}
-
 function titleFromEmail(email: string): string {
   const local = email.split("@")[0] || "Roommate";
   const cleaned = local.replace(/[._-]+/g, " ").trim();
@@ -162,18 +192,6 @@ function titleFromEmail(email: string): string {
     .join(" ");
 }
 
-function makeMockTxHash(): `0x${string}` {
-  const bytes = new Uint8Array(32);
-  if (typeof globalThis.crypto !== "undefined" && globalThis.crypto.getRandomValues) {
-    globalThis.crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < 32; i += 1) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
-  }
-  return bytesToHex(bytes);
-}
-
 export const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -183,6 +201,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     () => null
   );
   const [isLoading, setIsLoading] = useState(false);
+  const [rpcAccounts, setRpcAccounts] = useState<`0x${string}`[]>([]);
+
+  // Discover unlocked Anvil JSON-RPC accounts so personas bind dynamically to accounts 1..6.
+  useEffect(() => {
+    let active = true;
+    const client = createActiveWalletClient();
+    client
+      .getAddresses()
+      .then((accounts) => {
+        if (active && Array.isArray(accounts)) {
+          setRpcAccounts(accounts.map((a) => getAddress(a)));
+        }
+      })
+      .catch(() => {
+        // Fallback to deterministic standard Anvil addresses when RPC is offline.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const resolvePersonaAddress = useCallback(
+    (persona: DemoPersona): `0x${string}` => {
+      return rpcAccounts[persona.anvilIndex] ?? persona.address;
+    },
+    [rpcAccounts]
+  );
 
   const signIn = useCallback(
     async (email: string, role: UserRole = "roommate"): Promise<AuthUser> => {
@@ -191,44 +236,108 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         throw new Error("Enter a valid email address to continue.");
       }
 
-      setIsLoading(true);
-      await new Promise((resolve) => setTimeout(resolve, 250));
-
       const matched = DEMO_PERSONAS.find(
         (persona) => persona.user.email.toLowerCase() === normalized
       );
 
-      const nextSession: DemoPersona = matched
-        ? matched
-        : {
-            user: {
-              id: normalized,
-              name: titleFromEmail(normalized),
-              email: normalized,
-              role,
-              emailVerified: true,
-            },
-            address: deriveSyntheticAddress(normalized),
-          };
+      let nextSession: DemoPersona;
+      if (matched) {
+        nextSession = {
+          ...matched,
+          address: resolvePersonaAddress(matched),
+        };
+      } else {
+        // Map custom emails to unlocked Anvil accounts (7..9 for roommates, 5 for landlord, 6 for mediator)
+        const fallbackIndex =
+          role === "landlord" ? 5 : role === "mediator" ? 6 : 7;
+        const fallbackAddr =
+          rpcAccounts[fallbackIndex] ??
+          (fallbackIndex === 5
+            ? DEMO_PERSONAS[4].address
+            : fallbackIndex === 6
+            ? DEMO_PERSONAS[5].address
+            : ("0x14dC79964da2C08b23698B3D3cc7Ca32193d9955" as `0x${string}`));
+
+        nextSession = {
+          anvilIndex: fallbackIndex,
+          user: {
+            id: normalized,
+            name: titleFromEmail(normalized),
+            email: normalized,
+            role,
+            emailVerified: true,
+            anvilIndex: fallbackIndex,
+          },
+          address: fallbackAddr,
+        };
+      }
 
       writeStoredSession(nextSession);
-      setIsLoading(false);
       return nextSession.user;
     },
-    []
+    [resolvePersonaAddress, rpcAccounts]
   );
 
   const signOut = useCallback(async () => {
     writeStoredSession(null);
   }, []);
 
-  const sendTx = useCallback(async (calls: TxCall[]): Promise<`0x${string}`> => {
-    if (calls.length === 0) {
-      throw new Error("No transaction calls provided.");
-    }
-    await new Promise((resolve) => setTimeout(resolve, 450));
-    return makeMockTxHash();
-  }, []);
+  const sendTx = useCallback(
+    async (calls: TxCall[]): Promise<`0x${string}`> => {
+      if (calls.length === 0) {
+        throw new Error("No transaction calls provided.");
+      }
+      const activeAddress = session?.address;
+      if (!activeAddress) {
+        throw new Error("Sign in first to select an Anvil account.");
+      }
+
+      const publicClient = createActivePublicClient();
+      const walletClient = createActiveWalletClient(activeAddress);
+
+      setIsLoading(true);
+      try {
+        let lastHash: `0x${string}` | undefined;
+        for (const call of calls) {
+          // Pre-flight eth_call gives rich revert selector decoding before broadcasting.
+          try {
+            await publicClient.call({
+              account: activeAddress,
+              to: call.to,
+              data: call.data,
+              value: call.value,
+            });
+          } catch (simErr) {
+            throw new Error(formatChainError(simErr));
+          }
+
+          const hash = await walletClient.sendTransaction({
+            account: activeAddress,
+            to: call.to,
+            data: call.data,
+            value: call.value,
+          });
+          const receipt = await publicClient.waitForTransactionReceipt({
+            hash,
+          });
+          if (receipt.status === "reverted") {
+            throw new Error("Transaction reverted on-chain.");
+          }
+          lastHash = hash;
+        }
+        await refreshChainTime();
+        if (!lastHash) {
+          throw new Error("Transaction failed to produce a hash.");
+        }
+        return lastHash;
+      } catch (err) {
+        throw new Error(formatChainError(err));
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [session]
+  );
 
   const value = useMemo<AuthContextValue>(
     () => ({

@@ -37,7 +37,8 @@ export default function ReceiptPage({
       <section className="py-8 flex flex-col gap-4">
         <h1 className="page-title">Receipt not found</h1>
         <p className="text-sm text-[var(--color-muted)]">
-          This receipt is not available in the current mock session.
+          No RentReleased event matched this receipt ID starting at{" "}
+          <span className="num">deploymentBlock</span>.
         </p>
         <Link href="/dashboard" className="btn btn-primary self-start">
           Back to dashboard
@@ -114,16 +115,14 @@ export default function ReceiptPage({
               <dd className="text-right">
                 <span className="inline-flex items-center gap-1.5 font-medium">
                   <span>{receipt.landlordDisplayName}</span>
-                  {receipt.landlordEmailVerified && (
-                    <ShieldCheck
-                      size={14}
-                      className="text-[var(--color-green)]"
-                      aria-hidden="true"
-                    />
-                  )}
+                  <ShieldCheck
+                    size={14}
+                    className="text-[var(--color-green)]"
+                    aria-hidden="true"
+                  />
                 </span>
                 <span className="num text-xs text-[var(--color-muted)] block">
-                  {shortenAddress(receipt.landlord)} (email verified)
+                  {shortenAddress(receipt.landlord)}
                 </span>
               </dd>
             </div>

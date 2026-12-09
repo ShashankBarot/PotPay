@@ -10,7 +10,8 @@ import {
   ShieldCheck,
   Wallet,
 } from "lucide-react";
-import { encodeFunctionData, parseAbi } from "viem";
+import { encodeFunctionData } from "viem";
+import { rentPotAbi } from "@/lib/abi/RentPot";
 import { useAuth } from "@/lib/auth/useAuth";
 import {
   formatChainDate,
@@ -18,6 +19,7 @@ import {
   getCycleWindowState,
   useChainTime,
 } from "@/lib/chainTime";
+import { formatChainError } from "@/lib/errors";
 import { usePotStore } from "@/lib/pot-store";
 import {
   formatInrFromUsdcBase,
@@ -25,12 +27,10 @@ import {
   NETWORK_FEE_TEXT,
 } from "@/lib/rate";
 
-const RELEASE_ABI = parseAbi(["function release(uint256 cycle)"]);
-
 export default function LandlordPage() {
   const router = useRouter();
   const { user, address, sendTx } = useAuth();
-  const { pots, receipts, releasePotCycle } = usePotStore();
+  const { pots, receipts, refreshPots } = usePotStore();
   const chainTime = useChainTime();
 
   const [releasingPotId, setReleasingPotId] = useState<string | null>(null);
@@ -55,28 +55,33 @@ export default function LandlordPage() {
     0n
   );
 
-  async function handleRelease(potId: string, cycleIndex: number, potAddr: `0x${string}`) {
+  async function handleRelease(
+    potId: string,
+    cycleIndex: number,
+    potAddr: `0x${string}`,
+    nextReceiptCount: number
+  ) {
     setErrorMsg(null);
     setReleasingPotId(potId);
     try {
       const data = encodeFunctionData({
-        abi: RELEASE_ABI,
+        abi: rentPotAbi,
         functionName: "release",
         args: [BigInt(cycleIndex)],
       });
-      const txHash = await sendTx([
+      await sendTx([
         {
           to: potAddr,
           data,
           label: `Release cycle ${cycleIndex + 1} rent`,
         },
       ]);
-      const { receipt } = releasePotCycle(potId, cycleIndex, txHash);
-      router.push(`/receipts/${receipt.id}`);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Could not trigger release."
+      await refreshPots();
+      router.push(
+        `/receipts/${potAddr.toLowerCase()}-c${cycleIndex + 1}-r${nextReceiptCount}`
       );
+    } catch (err) {
+      setErrorMsg(formatChainError(err));
     } finally {
       setReleasingPotId(null);
     }
@@ -100,7 +105,7 @@ export default function LandlordPage() {
         <p className="text-sm text-[var(--color-muted)]">
           {user?.role === "landlord"
             ? `Showing properties claimed by ${user.name}`
-            : "Showing landlord properties in the current mock session (switch to Mr. Rao in Demo panel to test landlord actions)."}
+            : "Showing landlord-claimed pots on-chain (switch to #5 Mr. Rao in Demo panel for landlord actions)."}
         </p>
       </div>
 
@@ -129,7 +134,7 @@ export default function LandlordPage() {
             <span className="num font-medium">{landlordReceipts.length}</span>
           </div>
           <div className="py-2.5 flex items-center justify-between gap-3">
-            <span className="text-[var(--color-muted)]">Payout fee</span>
+            <span className="text-[var(--color-muted)]">Demo label</span>
             <span className="num text-[var(--color-green)] font-medium">
               {NETWORK_FEE_TEXT}
             </span>
@@ -151,139 +156,157 @@ export default function LandlordPage() {
           Properties &amp; deposit controls
         </h2>
 
-        <div className="flex flex-col gap-4">
-          {landlordPots.map((pot) => {
-            const activeIdx = Math.min(
-              pot.settledCycles,
-              Math.max(0, pot.cycles.length - 1)
-            );
-            const cycle = pot.cycles[activeIdx];
-            const funded = cycle?.totalUsdcBase ?? 0n;
-            const win = cycle
-              ? getCycleWindowState({
-                  dueDate: cycle.dueDate,
-                  grace: Number(pot.params.grace),
-                  cancelWindow: Number(pot.params.cancelWindow),
-                  refundAfter: Number(pot.params.refundAfter),
-                  fundedAt: cycle.fundedAt,
-                  nowChainTime: chainTime,
-                })
-              : null;
+        {landlordPots.length === 0 ? (
+          <p className="text-sm text-[var(--color-muted)] py-2">
+            No landlord-claimed pots found for this account yet.
+          </p>
+        ) : (
+          <div className="flex flex-col gap-4">
+            {landlordPots.map((pot) => {
+              const activeIdx = Math.min(
+                pot.settledCycles,
+                Math.max(0, pot.cycles.length - 1)
+              );
+              const cycle = pot.cycles[activeIdx];
+              const funded = cycle?.totalUsdcBase ?? 0n;
+              const win = cycle
+                ? getCycleWindowState({
+                    dueDate: cycle.dueDate,
+                    grace: Number(pot.params.grace),
+                    cancelWindow: Number(pot.params.cancelWindow),
+                    refundAfter: Number(pot.params.refundAfter),
+                    fundedAt: cycle.fundedAt,
+                    nowChainTime: chainTime,
+                  })
+                : null;
 
-            const readyToRelease =
-              pot.potStatus === "Active" &&
-              cycle?.status === "Open" &&
-              funded === pot.params.rentAmount &&
-              win?.isDue;
+              const readyToRelease =
+                pot.potStatus === "Active" &&
+                cycle?.status === "Open" &&
+                funded === pot.params.rentAmount &&
+                win?.isDue;
 
-            return (
-              <article key={pot.id} className="entry p-5 flex flex-col gap-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <Link
-                      href={`/pots/${pot.id}`}
-                      className="font-medium text-base text-[var(--color-ink)] hover:underline"
-                    >
-                      {pot.name}
-                    </Link>
-                    <p className="text-xs text-[var(--color-muted)] mt-0.5">
-                      Landlord: {pot.landlordDisplayName}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className={
-                        pot.escrow.status === "Settled"
-                          ? "pill pill-green"
-                          : pot.escrow.status === "Disputed"
-                          ? "pill pill-error"
-                          : "pill"
-                      }
-                    >
-                      Deposit {pot.escrow.status}
-                    </span>
-                    {win?.isLate && (
-                      <span className="pill pill-error">Late after grace</span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="ruled text-xs">
-                  <div className="py-2 flex items-center justify-between gap-3">
-                    <span className="text-[var(--color-muted)]">
-                      Cycle {activeIdx + 1} funding
-                    </span>
-                    <span className="num font-medium">
-                      {formatInrFromUsdcBase(funded)} of{" "}
-                      {formatInrFromUsdcBase(pot.params.rentAmount)}
-                    </span>
-                  </div>
-                  <div className="py-2 flex items-center justify-between gap-3">
-                    <span className="text-[var(--color-muted)]">
-                      Due / Release
-                    </span>
-                    <span className="num">
-                      {pot.potStatus === "Completed"
-                        ? "Lease completed"
-                        : win?.isDue
-                        ? "Due now"
-                        : `In ${formatCountdownSeconds(
-                            cycle?.dueDate ?? chainTime,
-                            chainTime
-                          )}`}
-                    </span>
-                  </div>
-                  <div className="py-2 flex items-center justify-between gap-3">
-                    <span className="text-[var(--color-muted)]">
-                      Escrow held (lease ends {formatChainDate(pot.escrow.leaseEnd)})
-                    </span>
-                    <span className="num font-medium">
-                      {formatInrFromUsdcBase(pot.escrow.totalDeposited)}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex gap-2">
-                  {readyToRelease && cycle ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleRelease(pot.id, cycle.cycleIndex, pot.potAddress)
-                      }
-                      disabled={releasingPotId === pot.id}
-                      className="btn btn-primary btn-sm flex-1"
-                    >
-                      {releasingPotId === pot.id ? (
-                        <>
-                          <Loader2
-                            size={14}
-                            className="animate-spin"
-                            aria-hidden="true"
-                          />
-                          <span>Releasing</span>
-                        </>
-                      ) : (
-                        <span>Trigger release</span>
+              return (
+                <article
+                  key={pot.id}
+                  className="entry p-5 flex flex-col gap-4"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <Link
+                        href={`/pots/${pot.id}`}
+                        className="font-medium text-base text-[var(--color-ink)] hover:underline"
+                      >
+                        {pot.name}
+                      </Link>
+                      <p className="text-xs text-[var(--color-muted)] mt-0.5">
+                        Landlord: {pot.landlordDisplayName}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={
+                          pot.escrow.status === "Settled"
+                            ? "pill pill-green"
+                            : pot.escrow.status === "Disputed"
+                            ? "pill pill-error"
+                            : "pill"
+                        }
+                      >
+                        Deposit {pot.escrow.status}
+                      </span>
+                      {win?.isLate && (
+                        <span className="pill pill-error">Late after grace</span>
                       )}
-                    </button>
-                  ) : (
-                    <Link href={`/pots/${pot.id}`} className="btn btn-sm flex-1">
-                      Pot ledger
-                    </Link>
-                  )}
+                    </div>
+                  </div>
 
-                  <Link
-                    href={`/pots/${pot.id}/deposit`}
-                    className="btn btn-sm flex-1"
-                  >
-                    <Wallet size={14} aria-hidden="true" />
-                    <span>Deposit controls</span>
-                  </Link>
-                </div>
-              </article>
-            );
-          })}
-        </div>
+                  <div className="ruled text-xs">
+                    <div className="py-2 flex items-center justify-between gap-3">
+                      <span className="text-[var(--color-muted)]">
+                        Cycle {activeIdx + 1} funding
+                      </span>
+                      <span className="num font-medium">
+                        {formatInrFromUsdcBase(funded)} of{" "}
+                        {formatInrFromUsdcBase(pot.params.rentAmount)}
+                      </span>
+                    </div>
+                    <div className="py-2 flex items-center justify-between gap-3">
+                      <span className="text-[var(--color-muted)]">
+                        Due / Release
+                      </span>
+                      <span className="num">
+                        {pot.potStatus === "Completed"
+                          ? "Lease completed"
+                          : win?.isDue
+                          ? "Due now"
+                          : `In ${formatCountdownSeconds(
+                              cycle?.dueDate ?? chainTime,
+                              chainTime
+                            )}`}
+                      </span>
+                    </div>
+                    <div className="py-2 flex items-center justify-between gap-3">
+                      <span className="text-[var(--color-muted)]">
+                        Escrow held (lease ends{" "}
+                        {formatChainDate(pot.escrow.leaseEnd)})
+                      </span>
+                      <span className="num font-medium">
+                        {formatInrFromUsdcBase(pot.escrow.totalDeposited)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex gap-2">
+                    {readyToRelease && cycle ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleRelease(
+                            pot.id,
+                            cycle.cycleIndex,
+                            pot.potAddress,
+                            pot.receiptCount + 1
+                          )
+                        }
+                        disabled={releasingPotId === pot.id}
+                        className="btn btn-primary btn-sm whitespace-nowrap flex-1"
+                      >
+                        {releasingPotId === pot.id ? (
+                          <>
+                            <Loader2
+                              size={14}
+                              className="animate-spin"
+                              aria-hidden="true"
+                            />
+                            <span>Releasing</span>
+                          </>
+                        ) : (
+                          <span>Trigger release</span>
+                        )}
+                      </button>
+                    ) : (
+                      <Link
+                        href={`/pots/${pot.id}`}
+                        className="btn btn-sm flex-1"
+                      >
+                        Pot ledger
+                      </Link>
+                    )}
+
+                    <Link
+                      href={`/pots/${pot.id}/deposit`}
+                      className="btn btn-sm flex-1"
+                    >
+                      <Wallet size={14} aria-hidden="true" />
+                      <span>Deposit controls</span>
+                    </Link>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       <section className="flex flex-col gap-3" aria-labelledby="history-heading">

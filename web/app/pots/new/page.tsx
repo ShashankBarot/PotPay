@@ -3,23 +3,33 @@
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Check, Copy, Loader2 } from "lucide-react";
-import { encodeFunctionData, parseAbi } from "viem";
+import {
+  createPublicClient,
+  encodeFunctionData,
+  http,
+  parseEventLogs,
+} from "viem";
+import { potFactoryAbi } from "@/lib/abi/PotFactory";
+import { MEDIATOR_PERSONA } from "@/lib/auth/AuthProvider";
 import { useAuth } from "@/lib/auth/useAuth";
+import { getActiveChain, getActiveRpcUrl } from "@/lib/chains";
 import {
   formatChainDateTime,
   useChainTime,
 } from "@/lib/chainTime";
 import { getDeploymentConfig } from "@/lib/deployments";
+import { formatChainError } from "@/lib/errors";
 import {
   buildLandlordInvitePath,
   buildRoommateInvitePath,
   createInviteBundle,
+  deterministicBytes32,
   hashInviteSecret,
   hashLandlordName,
-  deterministicBytes32,
+  type InviteBundle,
 } from "@/lib/invite";
-import type { RentPotRecord } from "@/lib/mock-data";
 import { usePotStore } from "@/lib/pot-store";
+import { saveLocalPotMeta } from "@/lib/pot-types";
 import {
   formatInrFromUsdcBase,
   formatUsdcBase,
@@ -36,27 +46,32 @@ import {
   type RentParams,
 } from "@/lib/rent-params";
 
-const FACTORY_CREATE_ABI = parseAbi([
-  "function createRentPot((address token,uint256 rentAmount,uint256 cycles,uint256 period,uint256 firstDue,uint256 grace,uint256 cancelWindow,uint256 refundAfter,uint256 memberTarget,bytes32 joinCodeHash,bytes32 landlordCodeHash,bytes32 landlordNameHash,uint256 depositAmount,address mediator,uint256 claimWindow,uint256 disputeWindow,uint256 mediatorTimeout) params) returns (address pot, address escrow)",
-]);
-
 type Step = 1 | 2 | 3;
+
+interface CreatedPotSummary {
+  potAddress: `0x${string}`;
+  escrowAddress: `0x${string}`;
+  name: string;
+  landlordName: string;
+  rentAmount: bigint;
+  memberTarget: bigint;
+  bundle: InviteBundle;
+}
 
 export default function CreatePotPage() {
   const { user, address, signIn, sendTx } = useAuth();
-  const { createPot } = usePotStore();
+  const { contractsDeployed, refreshPots } = usePotStore();
   const chainTime = useChainTime();
   const deployment = getDeploymentConfig();
 
   const [step, setStep] = useState<Step>(1);
-  const [name, setName] = useState("Indiranagar 3BHK");
-  const [addressLine, setAddressLine] = useState("100 Feet Road, Bengaluru");
-  const [rentInput, setRentInput] = useState("24000");
+  const [name, setName] = useState("Indiranagar 4BHK");
+  const [addressLine, setAddressLine] = useState("12th Main, Bengaluru");
+  const [rentInput, setRentInput] = useState("32000");
   const [cyclesInput, setCyclesInput] = useState("3");
   const [demoTimers, setDemoTimers] = useState(true);
   const [firstDueOffsetSeconds, setFirstDueOffsetSeconds] = useState("120");
 
-  // Editable timer fields (pre-populated by demoTimers toggle)
   const [periodInput, setPeriodInput] = useState(
     String(DEMO_TIMERS_PRESET.period)
   );
@@ -70,17 +85,17 @@ export default function CreatePotPage() {
     String(DEMO_TIMERS_PRESET.refundAfter)
   );
 
-  const [memberTarget, setMemberTarget] = useState(3);
+  const [memberTarget, setMemberTarget] = useState(4);
 
   const [landlordName, setLandlordName] = useState("Mr. Rao");
-  const [depositInput, setDepositInput] = useState("48000");
+  const [depositInput, setDepositInput] = useState("64000");
   const [mediatorInput, setMediatorInput] = useState<string>(
-    deployment.defaultMediator
+    MEDIATOR_PERSONA.address
   );
 
   const [stepError, setStepError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
-  const [createdPot, setCreatedPot] = useState<RentPotRecord | null>(null);
+  const [createdPot, setCreatedPot] = useState<CreatedPotSummary | null>(null);
   const [copiedRole, setCopiedRole] = useState<"roommate" | "landlord" | null>(
     null
   );
@@ -136,14 +151,13 @@ export default function CreatePotPage() {
         sampleSalt
       ),
       depositAmount: depositUsdcBase,
-      mediator: (mediatorInput.trim() || deployment.defaultMediator) as `0x${string}`,
+      mediator: (mediatorInput.trim() || MEDIATOR_PERSONA.address) as `0x${string}`,
       claimWindow: preset.claimWindow,
       disputeWindow: preset.disputeWindow,
       mediatorTimeout: preset.mediatorTimeout,
     };
   }, [
     deployment.mockUsdc,
-    deployment.defaultMediator,
     rentUsdcBase,
     cyclesBig,
     periodBig,
@@ -165,7 +179,7 @@ export default function CreatePotPage() {
       validateRentParams(
         previewParams,
         chainTime,
-        address ?? "0xA1048F29C01E4B9031A6D5E2B790C41288C2410A"
+        address ?? "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
       ),
     [previewParams, chainTime, address]
   );
@@ -228,11 +242,10 @@ export default function CreatePotPage() {
     setStepError(null);
     setIsCreating(true);
     try {
-      let actingUser = user;
-      let actingAddress = address;
-      if (!actingUser || !actingAddress) {
-        actingUser = await signIn("arjun@potpay.example", "roommate");
-        actingAddress = "0xA1048F29C01E4B9031A6D5E2B790C41288C2410A";
+      let actingAddr = address;
+      if (!user || !actingAddr) {
+        await signIn("arjun@potpay.example", "roommate");
+        actingAddr = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
       }
 
       const bundle = createInviteBundle(landlordName);
@@ -246,19 +259,19 @@ export default function CreatePotPage() {
       const finalCheck = validateRentParams(
         finalParams,
         chainTime,
-        actingAddress
+        actingAddr
       );
       if (!finalCheck.valid) {
         throw new Error(finalCheck.summaryError ?? "Invalid RentParams.");
       }
 
       const calldata = encodeFunctionData({
-        abi: FACTORY_CREATE_ABI,
+        abi: potFactoryAbi,
         functionName: "createRentPot",
         args: [finalParams],
       });
 
-      await sendTx([
+      const txHash = await sendTx([
         {
           to: deployment.potFactory,
           data: calldata,
@@ -266,36 +279,65 @@ export default function CreatePotPage() {
         },
       ]);
 
-      const pot = createPot({
-        name,
-        addressLine,
-        landlordDisplayName: landlordName,
-        demoTimers,
-        params: finalParams,
-        inviteBundle: bundle,
-        creator: actingUser,
-        creatorAddress: actingAddress,
+      const publicClient = createPublicClient({
+        chain: getActiveChain(),
+        transport: http(getActiveRpcUrl()),
       });
-      setCreatedPot(pot);
+      const receipt = await publicClient.getTransactionReceipt({ hash: txHash });
+      const events = parseEventLogs({
+        abi: potFactoryAbi,
+        logs: receipt.logs,
+        eventName: "PotCreated",
+      });
+
+      const createdEvent = events[0];
+      if (!createdEvent?.args?.pot || !createdEvent?.args?.escrow) {
+        throw new Error("PotCreated event missing from transaction receipt.");
+      }
+
+      const potAddress = createdEvent.args.pot;
+      const escrowAddress = createdEvent.args.escrow;
+
+      saveLocalPotMeta(potAddress, {
+        name: name.trim(),
+        addressLine: addressLine.trim() || "Bengaluru",
+        landlordDisplayName: landlordName.trim(),
+      });
+
+      await refreshPots();
+
+      setCreatedPot({
+        potAddress,
+        escrowAddress,
+        name: name.trim(),
+        landlordName: landlordName.trim(),
+        rentAmount: finalParams.rentAmount,
+        memberTarget: finalParams.memberTarget,
+        bundle,
+      });
     } catch (err) {
-      setStepError(
-        err instanceof Error ? err.message : "Could not create rent pot."
-      );
+      setStepError(formatChainError(err));
     } finally {
       setIsCreating(false);
     }
   }
 
-  async function handleCopy(pot: RentPotRecord, role: "roommate" | "landlord") {
+  async function handleCopy(
+    pot: CreatedPotSummary,
+    role: "roommate" | "landlord"
+  ) {
     const path =
       role === "landlord"
         ? buildLandlordInvitePath({
-            potId: pot.id,
-            landlordSecret: pot.landlordSecret,
-            landlordName: pot.landlordDisplayName,
-            landlordSalt: pot.landlordSalt,
+            potId: pot.potAddress.toLowerCase(),
+            landlordSecret: pot.bundle.landlordSecret,
+            landlordName: pot.landlordName,
+            landlordSalt: pot.bundle.landlordSalt,
           })
-        : buildRoommateInvitePath(pot.id, pot.joinSecret);
+        : buildRoommateInvitePath(
+            pot.potAddress.toLowerCase(),
+            pot.bundle.joinSecret
+          );
 
     const origin =
       typeof window !== "undefined"
@@ -312,24 +354,24 @@ export default function CreatePotPage() {
 
   if (createdPot) {
     const roommatePath = buildRoommateInvitePath(
-      createdPot.id,
-      createdPot.joinSecret
+      createdPot.potAddress.toLowerCase(),
+      createdPot.bundle.joinSecret
     );
     const landlordPath = buildLandlordInvitePath({
-      potId: createdPot.id,
-      landlordSecret: createdPot.landlordSecret,
-      landlordName: createdPot.landlordDisplayName,
-      landlordSalt: createdPot.landlordSalt,
+      potId: createdPot.potAddress.toLowerCase(),
+      landlordSecret: createdPot.bundle.landlordSecret,
+      landlordName: createdPot.landlordName,
+      landlordSalt: createdPot.bundle.landlordSalt,
     });
 
     return (
       <section className="py-6 flex flex-col gap-6">
         <div className="flex flex-col gap-2">
-          <span className="pill pill-green self-start">Pot created</span>
+          <span className="pill pill-green self-start">Deployed on-chain</span>
           <h1 className="page-title">Share your two invite links</h1>
           <p className="text-sm text-[var(--color-muted)]">
             You joined automatically as roommate 1 of{" "}
-            {String(createdPot.params.memberTarget)}. Names stay off-chain; the
+            {String(createdPot.memberTarget)}. Names stay off-chain; the
             landlord link carries the salted name checked against{" "}
             <span className="num">landlordNameHash</span>.
           </p>
@@ -339,7 +381,7 @@ export default function CreatePotPage() {
           <div className="entry-head flex items-center justify-between gap-3">
             <span className="font-medium text-base">{createdPot.name}</span>
             <span className="num text-sm">
-              {formatInrFromUsdcBase(createdPot.params.rentAmount)} / mo
+              {formatInrFromUsdcBase(createdPot.rentAmount)} / mo
             </span>
           </div>
 
@@ -350,7 +392,7 @@ export default function CreatePotPage() {
                   Roommate invite link
                 </span>
                 <span className="num text-xs text-[var(--color-muted)]">
-                  {Number(createdPot.params.memberTarget) - 1} slots open
+                  {Number(createdPot.memberTarget) - 1} slots open
                 </span>
               </div>
               <div className="p-3 rounded-[var(--radius-pill)] bg-[var(--color-paper)] border border-[var(--color-rule)] num text-xs text-[var(--color-ink-2)] break-all">
@@ -386,7 +428,7 @@ export default function CreatePotPage() {
                   Landlord invite link
                 </span>
                 <span className="text-xs text-[var(--color-muted)]">
-                  Includes name + salt for {createdPot.landlordDisplayName}
+                  Includes name + salt for {createdPot.landlordName}
                 </span>
               </div>
               <div className="p-3 rounded-[var(--radius-pill)] bg-[var(--color-paper)] border border-[var(--color-rule)] num text-xs text-[var(--color-ink-2)] break-all">
@@ -420,7 +462,7 @@ export default function CreatePotPage() {
 
         <div className="flex flex-col gap-3">
           <Link
-            href={`/pots/${createdPot.id}`}
+            href={`/pots/${createdPot.potAddress.toLowerCase()}`}
             className="btn btn-primary w-full"
           >
             Open pot ledger
@@ -457,7 +499,7 @@ export default function CreatePotPage() {
           {step === 2 &&
             "Choose how many roommates split the pot (creator absorbs integer remainder)."}
           {step === 3 &&
-            "Hash the landlord name off-chain and review all 17 RentParams fields."}
+            "Hash the landlord name off-chain and deploy via PotFactory.createRentPot."}
         </p>
       </div>
 
@@ -514,7 +556,9 @@ export default function CreatePotPage() {
             <div className="field-wrap">
               <div
                 className="field-box"
-                data-invalid={validation.fieldErrors.rentAmount ? "true" : "false"}
+                data-invalid={
+                  validation.fieldErrors.rentAmount ? "true" : "false"
+                }
               >
                 <label htmlFor="pot-rent" className="field-label">
                   Monthly rent in rupees (₹)
@@ -533,7 +577,9 @@ export default function CreatePotPage() {
               </div>
               <p
                 className="field-helper"
-                data-error={validation.fieldErrors.rentAmount ? "true" : "false"}
+                data-error={
+                  validation.fieldErrors.rentAmount ? "true" : "false"
+                }
               >
                 {validation.fieldErrors.rentAmount ??
                   `Converts to ${formatUsdcBase(rentUsdcBase)} at ₹${INR_PER_USDC} per USDC.`}
@@ -562,7 +608,9 @@ export default function CreatePotPage() {
               <div className="field-wrap">
                 <div
                   className="field-box"
-                  data-invalid={validation.fieldErrors.firstDue ? "true" : "false"}
+                  data-invalid={
+                    validation.fieldErrors.firstDue ? "true" : "false"
+                  }
                 >
                   <label htmlFor="first-due-offset" className="field-label">
                     First due in (seconds)
@@ -579,7 +627,9 @@ export default function CreatePotPage() {
                 </div>
                 <p
                   className="field-helper"
-                  data-error={validation.fieldErrors.firstDue ? "true" : "false"}
+                  data-error={
+                    validation.fieldErrors.firstDue ? "true" : "false"
+                  }
                 >
                   {validation.fieldErrors.firstDue ??
                     formatChainDateTime(Number(firstDueSeconds))}
@@ -808,7 +858,7 @@ export default function CreatePotPage() {
                 />
               </div>
               <p className="field-helper">
-                Stored on-chain only as salted keccak256(name, salt).
+                Stored on-chain only as keccak256(encodePacked([&apos;string&apos;,&apos;bytes32&apos;],[name,salt])).
               </p>
             </div>
 
@@ -836,10 +886,12 @@ export default function CreatePotPage() {
             <div className="field-wrap">
               <div
                 className="field-box"
-                data-invalid={validation.fieldErrors.mediator ? "true" : "false"}
+                data-invalid={
+                  validation.fieldErrors.mediator ? "true" : "false"
+                }
               >
                 <label htmlFor="mediator-address" className="field-label">
-                  Dispute mediator address
+                  Mediator persona address (Anvil #6)
                 </label>
                 <input
                   id="mediator-address"
@@ -866,7 +918,9 @@ export default function CreatePotPage() {
               <dl className="ruled mt-3">
                 <div className="py-1.5 flex justify-between gap-2">
                   <dt className="text-[var(--color-muted)]">token</dt>
-                  <dd className="num truncate max-w-[200px]">{previewParams.token}</dd>
+                  <dd className="num truncate max-w-[200px]">
+                    {previewParams.token}
+                  </dd>
                 </div>
                 <div className="py-1.5 flex justify-between gap-2">
                   <dt className="text-[var(--color-muted)]">rentAmount</dt>
@@ -875,24 +929,32 @@ export default function CreatePotPage() {
                 <div className="py-1.5 flex justify-between gap-2">
                   <dt className="text-[var(--color-muted)]">cycles / period</dt>
                   <dd className="num">
-                    {String(previewParams.cycles)} / {String(previewParams.period)}s
+                    {String(previewParams.cycles)} /{" "}
+                    {String(previewParams.period)}s
                   </dd>
                 </div>
                 <div className="py-1.5 flex justify-between gap-2">
-                  <dt className="text-[var(--color-muted)]">firstDue / leaseEnd</dt>
+                  <dt className="text-[var(--color-muted)]">
+                    firstDue / leaseEnd
+                  </dt>
                   <dd className="num">
                     {String(previewParams.firstDue)} / {String(leaseEnd)}
                   </dd>
                 </div>
                 <div className="py-1.5 flex justify-between gap-2">
-                  <dt className="text-[var(--color-muted)]">grace / cancel / refund</dt>
+                  <dt className="text-[var(--color-muted)]">
+                    grace / cancel / refund
+                  </dt>
                   <dd className="num">
-                    {String(previewParams.grace)}s / {String(previewParams.cancelWindow)}s /{" "}
+                    {String(previewParams.grace)}s /{" "}
+                    {String(previewParams.cancelWindow)}s /{" "}
                     {String(previewParams.refundAfter)}s
                   </dd>
                 </div>
                 <div className="py-1.5 flex justify-between gap-2">
-                  <dt className="text-[var(--color-muted)]">claim / dispute / timeout</dt>
+                  <dt className="text-[var(--color-muted)]">
+                    claim / dispute / timeout
+                  </dt>
                   <dd className="num">
                     {String(previewParams.claimWindow)}s /{" "}
                     {String(previewParams.disputeWindow)}s /{" "}
@@ -909,7 +971,7 @@ export default function CreatePotPage() {
             <div className="ruled">
               <div className="py-2.5 flex items-center justify-between gap-3">
                 <span className="text-sm text-[var(--color-muted)]">
-                  Network fee
+                  Demo label
                 </span>
                 <span className="num text-sm font-medium text-[var(--color-green)]">
                   {NETWORK_FEE_TEXT}
@@ -934,12 +996,16 @@ export default function CreatePotPage() {
               </button>
               <button
                 type="submit"
-                disabled={isCreating || !validation.valid}
+                disabled={isCreating || !validation.valid || !contractsDeployed}
                 className="btn btn-primary whitespace-nowrap flex-1"
               >
                 {isCreating ? (
                   <>
-                    <Loader2 size={18} className="animate-spin" aria-hidden="true" />
+                    <Loader2
+                      size={18}
+                      className="animate-spin"
+                      aria-hidden="true"
+                    />
                     <span>Creating pot</span>
                   </>
                 ) : (

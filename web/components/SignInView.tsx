@@ -7,14 +7,10 @@ import { Loader2 } from "lucide-react";
 import { DEMO_PERSONAS } from "@/lib/auth/AuthProvider";
 import type { UserRole } from "@/lib/auth/types";
 import { useAuth } from "@/lib/auth/useAuth";
-import { getSampleInviteUrls } from "@/lib/mock-data";
-import { usePotStore } from "@/lib/pot-store";
 import { INR_PER_USDC, NETWORK_FEE_TEXT } from "@/lib/rate";
 
 export function SignInView() {
   const { signIn, isLoading } = useAuth();
-  const { pots } = usePotStore();
-  const sampleInvite = pots[0] ? getSampleInviteUrls(pots[0]) : null;
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -41,10 +37,12 @@ export function SignInView() {
     setSubmitting(true);
     try {
       await signIn(personaEmail, role);
-      router.push("/dashboard");
+      router.push(role === "landlord" ? "/landlord" : "/dashboard");
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : "Could not sign in with demo account."
+        err instanceof Error
+          ? err.message
+          : "Could not sign in with demo account."
       );
     } finally {
       setSubmitting(false);
@@ -102,7 +100,7 @@ export function SignInView() {
               className="field-helper"
               data-error={errorMsg ? "true" : "false"}
             >
-              {errorMsg ?? "No seed phrase or wallet setup needed."}
+              {errorMsg ?? "Maps to an unlocked Anvil account for local testing."}
             </p>
           </div>
 
@@ -124,7 +122,7 @@ export function SignInView() {
 
         <div className="px-5 pb-5 pt-3 border-t border-[var(--color-rule)] flex flex-col gap-3">
           <p className="text-xs font-medium text-[var(--color-muted)]">
-            Demo accounts (mock session)
+            Anvil unlocked personas (accounts 1 to 6)
           </p>
           <div className="flex flex-wrap gap-2">
             {DEMO_PERSONAS.map((persona) => (
@@ -133,12 +131,12 @@ export function SignInView() {
                 type="button"
                 disabled={busy}
                 onClick={() =>
-                  handleQuickPersona(persona.user.email, persona.user.role)
+                  void handleQuickPersona(persona.user.email, persona.user.role)
                 }
                 className="btn btn-sm"
               >
                 <span>
-                  {persona.user.name} ({persona.user.role})
+                  #{persona.anvilIndex} {persona.user.name} ({persona.user.role})
                 </span>
               </button>
             ))}
@@ -156,10 +154,10 @@ export function SignInView() {
         <div className="py-3 flex items-center justify-between gap-4">
           <span>Have an invite link?</span>
           <Link
-            href={sampleInvite?.roommatePath ?? "/join"}
+            href="/join"
             className="font-medium text-[var(--color-ink)] underline"
           >
-            Preview join screen
+            Open join page
           </Link>
         </div>
       </div>

@@ -6,6 +6,7 @@ export interface AuthUser {
   email: string;
   role: UserRole;
   emailVerified: boolean;
+  anvilIndex?: number;
 }
 
 export interface TxCall {

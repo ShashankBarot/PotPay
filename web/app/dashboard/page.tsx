@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useEffect, useState } from "react";
+import React, { Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
@@ -13,15 +13,14 @@ import {
 } from "lucide-react";
 import { FaucetButton } from "@/components/FaucetButton";
 import { useAuth } from "@/lib/auth/useAuth";
-import { getActiveChainKey } from "@/lib/chains";
 import {
   formatCountdownSeconds,
   getCycleWindowState,
   useChainTime,
 } from "@/lib/chainTime";
-import { getSampleInviteUrls, type RentPotRecord } from "@/lib/mock-data";
+import { getDeploymentConfig } from "@/lib/deployments";
 import { usePotStore } from "@/lib/pot-store";
-import { computeNextActionFor, mockPotDiscoveryService } from "@/lib/pots";
+import type { RentPotRecord } from "@/lib/pot-types";
 import {
   formatInrFromUsdcBase,
   formatUsdcBase,
@@ -29,12 +28,8 @@ import {
 } from "@/lib/rate";
 import { NextAction } from "@/lib/rent-params";
 
-function getActionCta(
-  pot: RentPotRecord,
-  userAddress: `0x${string}` | null,
-  chainTime: number
-) {
-  const hint = computeNextActionFor(pot, userAddress, chainTime);
+function getActionCta(pot: RentPotRecord, userAddress: `0x${string}` | null) {
+  const hint = pot.nextAction;
   const currentCycle = pot.cycles[pot.settledCycles];
   const latestReleased = [...pot.cycles]
     .reverse()
@@ -45,15 +40,12 @@ function getActionCta(
       ? pot.members.find(
           (m) => m.address.toLowerCase() === userAddress.toLowerCase()
         )
-      : pot.members.find(
-          (m) =>
-            (currentCycle?.contributedByAddress[m.address] ?? 0n) <
-            m.shareUsdcBase
-        );
+      : undefined;
     const paid = member
       ? currentCycle?.contributedByAddress[member.address] ?? 0n
       : 0n;
-    const owed = member && member.shareUsdcBase > paid ? member.shareUsdcBase - paid : 0n;
+    const owed =
+      member && member.shareUsdcBase > paid ? member.shareUsdcBase - paid : 0n;
     return {
       label: owed > 0n ? `Pay ${formatInrFromUsdcBase(owed)}` : "Pay share",
       href: `/pots/${pot.id}/pay`,
@@ -90,31 +82,21 @@ function getActionCta(
 
 function DashboardContent() {
   const { user, address } = useAuth();
-  const { pots, receipts } = usePotStore();
+  const {
+    pots,
+    receipts,
+    contractsDeployed,
+    rpcReachable,
+    isLoading,
+    loadError,
+    refreshPots,
+  } = usePotStore();
   const chainTime = useChainTime();
   const searchParams = useSearchParams();
   const stateOverride = searchParams.get("state");
+  const deployment = getDeploymentConfig();
 
-  const [discoveredPots, setDiscoveredPots] = useState<RentPotRecord[]>(pots);
-
-  useEffect(() => {
-    let active = true;
-    mockPotDiscoveryService
-      .discoverPots(pots, {
-        userAddress: address,
-        chainKey: getActiveChainKey(),
-      })
-      .then((result) => {
-        if (active) setDiscoveredPots(result);
-      });
-    return () => {
-      active = false;
-    };
-  }, [pots, address]);
-
-  const sampleInvite = pots[0] ? getSampleInviteUrls(pots[0]) : null;
-
-  if (stateOverride === "loading") {
+  if (stateOverride === "loading" || (isLoading && pots.length === 0)) {
     return (
       <section className="py-6 flex flex-col gap-6" aria-busy="true">
         <div className="flex items-center justify-between gap-4">
@@ -131,51 +113,87 @@ function DashboardContent() {
     );
   }
 
-  if (stateOverride === "error") {
+  if (stateOverride === "error" || !rpcReachable || loadError) {
     return (
       <section className="py-6 flex flex-col gap-6">
         <div className="entry p-6 flex flex-col gap-4">
           <div className="flex items-center gap-2 text-[var(--color-error)]">
             <AlertCircle size={20} aria-hidden="true" />
-            <h1 className="section-heading">Could not load rent pots</h1>
+            <h1 className="section-heading">Could not reach Anvil RPC</h1>
           </div>
           <p className="text-sm text-[var(--color-ink-2)]">
-            The chain RPC did not respond in time. Check your network selection and reload the ledger.
+            {loadError ??
+              "Start a local Anvil node at http://127.0.0.1:8545 and retry."}
           </p>
           <div className="flex flex-wrap gap-3">
-            <Link href="/dashboard" className="btn btn-primary">
+            <button
+              type="button"
+              onClick={() => void refreshPots()}
+              className="btn btn-primary"
+            >
               <RefreshCw size={16} aria-hidden="true" />
               <span>Retry</span>
-            </Link>
+            </button>
           </div>
         </div>
       </section>
     );
   }
 
-  if (stateOverride === "empty" || discoveredPots.length === 0) {
+  if (!contractsDeployed) {
+    return (
+      <section className="py-6 flex flex-col gap-6">
+        <div className="entry p-6 flex flex-col gap-4">
+          <div className="flex items-center gap-2 text-[var(--color-error)]">
+            <AlertCircle size={20} aria-hidden="true" />
+            <h1 className="section-heading">
+              Contracts not deployed on {deployment.chainName}
+            </h1>
+          </div>
+          <p className="text-sm text-[var(--color-ink-2)]">
+            No bytecode found at <span className="num">{deployment.potFactory}</span> or{" "}
+            <span className="num">{deployment.mockUsdc}</span>. Deploy MockUSDC and
+            PotFactory, copy deployments, and reload.
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => void refreshPots()}
+              className="btn btn-primary"
+            >
+              <RefreshCw size={16} aria-hidden="true" />
+              <span>Check again</span>
+            </button>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  if (stateOverride === "empty" || pots.length === 0) {
     return (
       <section className="py-6 flex flex-col gap-6">
         <div className="flex flex-col gap-2">
           <h1 className="page-title">My rent pots</h1>
           <p className="text-sm text-[var(--color-muted)]">
-            No active rent pots yet. Start one for your flat or open a roommate invite link.
+            No pots deployed on {deployment.chainName} yet. Create a pot or open an invite link.
           </p>
+        </div>
+
+        <div className="entry p-4">
+          <FaucetButton />
         </div>
 
         <div className="entry p-6 flex flex-col gap-4">
           <p className="text-sm text-[var(--color-ink-2)]">
-            Every pot tracks roommate shares in rupees, holds rent until the due date, and pays the landlord with {NETWORK_FEE_TEXT}.
+            Every pot tracks roommate shares in mUSDC (displayed in rupees), holds rent until the due date, and pays the landlord with {NETWORK_FEE_TEXT}.
           </p>
           <div className="flex flex-wrap gap-3">
             <Link href="/pots/new" className="btn btn-primary">
               <Plus size={16} aria-hidden="true" />
               <span>Create pot</span>
             </Link>
-            <Link
-              href={sampleInvite?.roommatePath ?? "/join"}
-              className="btn"
-            >
+            <Link href="/join" className="btn">
               <Link2 size={16} aria-hidden="true" />
               <span>Join with link</span>
             </Link>
@@ -193,14 +211,11 @@ function DashboardContent() {
           <p className="text-sm text-[var(--color-muted)]">
             {user
               ? `Signed in as ${user.name}`
-              : "Previewing sample roommate ledger"}
+              : "Sign in to act with an Anvil persona"}
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Link
-            href={sampleInvite?.roommatePath ?? "/join"}
-            className="btn btn-sm"
-          >
+          <Link href="/join" className="btn btn-sm">
             <Link2 size={15} aria-hidden="true" />
             <span>Join</span>
           </Link>
@@ -216,7 +231,7 @@ function DashboardContent() {
       </div>
 
       <div className="flex flex-col gap-4">
-        {discoveredPots.map((pot) => {
+        {pots.map((pot) => {
           const activeIndex = Math.min(
             pot.settledCycles,
             Math.max(0, pot.cycles.length - 1)
@@ -241,7 +256,7 @@ function DashboardContent() {
             : null;
 
           const isFullyFunded = totalFunded >= rentAmount;
-          const nextAction = getActionCta(pot, address, chainTime);
+          const nextAction = getActionCta(pot, address);
 
           const statusLabel =
             pot.potStatus === "Draft"
@@ -291,7 +306,7 @@ function DashboardContent() {
                     >
                       {pot.name}
                     </Link>
-                    <p className="text-sm text-[var(--color-muted)] mt-0.5">
+                    <p className="text-sm text-[var(--color-muted)] mt-0.5 num">
                       {pot.addressLine}
                     </p>
                   </div>
@@ -376,48 +391,57 @@ function DashboardContent() {
       <section className="flex flex-col gap-3" aria-labelledby="receipts-heading">
         <div className="flex items-baseline justify-between gap-3">
           <h2 id="receipts-heading" className="section-heading">
-            Recent receipts
+            Recent receipts (RentReleased logs)
           </h2>
           <span className="num text-xs text-[var(--color-muted)]">
             {receipts.length} settled
           </span>
         </div>
 
-        <div className="ruled">
-          {receipts.slice(0, 5).map((receipt) => (
-            <Link
-              key={receipt.id}
-              href={`/receipts/${receipt.id}`}
-              className="py-3 flex items-center justify-between gap-3 hover:bg-[var(--color-paper-2)] px-2 -mx-2 rounded-[var(--radius-pill)] transition-colors"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <FileText
-                  size={16}
-                  className="text-[var(--color-muted)] shrink-0"
-                  aria-hidden="true"
-                />
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-[var(--color-ink)] truncate">
-                    {receipt.potName}
+        {receipts.length === 0 ? (
+          <p className="text-sm text-[var(--color-muted)] py-2">
+            No RentReleased events emitted from block{" "}
+            <span className="num">{deployment.deploymentBlock}</span> yet.
+          </p>
+        ) : (
+          <div className="ruled">
+            {receipts.slice(0, 5).map((receipt) => (
+              <Link
+                key={receipt.id}
+                href={`/receipts/${receipt.id}`}
+                className="py-3 flex items-center justify-between gap-3 hover:bg-[var(--color-paper-2)] px-2 -mx-2 rounded-[var(--radius-pill)] transition-colors"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <FileText
+                    size={16}
+                    className="text-[var(--color-muted)] shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-[var(--color-ink)] truncate">
+                      {receipt.potName}
+                    </div>
+                    <div className="text-xs text-[var(--color-muted)]">
+                      <span className="num">
+                        Receipt #{String(receipt.receiptId)}
+                      </span>{" "}
+                      <span>Cycle {receipt.cycle + 1}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="text-right shrink-0">
+                  <div className="num text-sm font-medium text-[var(--color-ink)]">
+                    {formatInrFromUsdcBase(receipt.amount)}
                   </div>
                   <div className="text-xs text-[var(--color-muted)]">
-                    <span className="num">Receipt #{String(receipt.receiptId)}</span>{" "}
-                    <span>Cycle {receipt.cycle + 1}</span>
+                    {receipt.late ? "Late flag" : "On time"}
                   </div>
                 </div>
-              </div>
-
-              <div className="text-right shrink-0">
-                <div className="num text-sm font-medium text-[var(--color-ink)]">
-                  {formatInrFromUsdcBase(receipt.amount)}
-                </div>
-                <div className="text-xs text-[var(--color-muted)]">
-                  {receipt.late ? "Late flag" : "On time"}
-                </div>
-              </div>
-            </Link>
-          ))}
-        </div>
+              </Link>
+            ))}
+          </div>
+        )}
       </section>
     </section>
   );

@@ -3,7 +3,9 @@
 import React, { use, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Loader2, ShieldAlert } from "lucide-react";
-import { encodeFunctionData, parseAbi } from "viem";
+import { encodeFunctionData } from "viem";
+import { depositEscrowAbi } from "@/lib/abi/DepositEscrow";
+import { mockUSDCAbi } from "@/lib/abi/MockUSDC";
 import { useAuth } from "@/lib/auth/useAuth";
 import {
   formatChainDateTime,
@@ -11,9 +13,10 @@ import {
   useChainTime,
 } from "@/lib/chainTime";
 import { getDeploymentConfig } from "@/lib/deployments";
+import { formatChainError } from "@/lib/errors";
 import { hashReasonNote } from "@/lib/invite";
-import type { DepositStatus } from "@/lib/mock-data";
 import { usePotStore } from "@/lib/pot-store";
+import { saveLocalPotMeta, type DepositStatus } from "@/lib/pot-types";
 import {
   formatInrFromUsdcBase,
   formatUsdcBase,
@@ -21,18 +24,6 @@ import {
   shareOfBaseUnits,
   usdcBaseToInr,
 } from "@/lib/rate";
-
-const ESCROW_ABI = parseAbi([
-  "function approve(address spender, uint256 amount) returns (bool)",
-  "function deposit()",
-  "function proposeDeduction(uint256 amount, bytes32 reasonHash)",
-  "function claimFullRefund()",
-  "function dispute()",
-  "function finalize()",
-  "function resolve(uint256 amountToLandlord)",
-  "function claimTimeoutRefund()",
-  "function claimRefund()",
-]);
 
 const STATUS_STAGES: DepositStatus[] = [
   "Held",
@@ -48,17 +39,7 @@ export default function DepositEscrowPage({
 }) {
   const { id } = use(params);
   const { user, address, sendTx } = useAuth();
-  const {
-    getPot,
-    depositToEscrow,
-    proposeEscrowDeduction,
-    claimEscrowFullRefund,
-    disputeEscrow,
-    finalizeEscrow,
-    resolveEscrow,
-    claimEscrowTimeoutRefund,
-    claimEscrowRefund,
-  } = usePotStore();
+  const { getPot, refreshPots } = usePotStore();
   const chainTime = useChainTime();
 
   const pot = getPot(id);
@@ -126,7 +107,6 @@ export default function DepositEscrowPage({
       ? escrow.disputedAt + Number(pot.params.mediatorTimeout)
       : 0;
 
-  // Browser-hashed note preview (only bytes32 goes on-chain)
   const previewReasonHash = hashReasonNote(reasonNote || "Move-out inspection");
 
   async function runAction(label: string, fn: () => Promise<void>) {
@@ -134,8 +114,9 @@ export default function DepositEscrowPage({
     setBusyAction(label);
     try {
       await fn();
+      await refreshPots();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Action failed.");
+      setErrorMsg(formatChainError(err));
     } finally {
       setBusyAction(null);
     }
@@ -145,12 +126,12 @@ export default function DepositEscrowPage({
     if (!pot || !member || !address) return;
     await runAction("deposit", async () => {
       const approveData = encodeFunctionData({
-        abi: ESCROW_ABI,
+        abi: mockUSDCAbi,
         functionName: "approve",
         args: [escrow.escrowAddress, memberDepositShare],
       });
       const depositData = encodeFunctionData({
-        abi: ESCROW_ABI,
+        abi: depositEscrowAbi,
         functionName: "deposit",
       });
       await sendTx([
@@ -165,7 +146,6 @@ export default function DepositEscrowPage({
           label: "Deposit security share",
         },
       ]);
-      depositToEscrow(pot.id, address);
     });
   }
 
@@ -176,7 +156,7 @@ export default function DepositEscrowPage({
       const amountBase = inrToUsdcBase(deductInrInput);
       const rHash = hashReasonNote(reasonNote || "Move-out inspection");
       const data = encodeFunctionData({
-        abi: ESCROW_ABI,
+        abi: depositEscrowAbi,
         functionName: "proposeDeduction",
         args: [amountBase, rHash],
       });
@@ -187,15 +167,19 @@ export default function DepositEscrowPage({
           label: "Propose deposit deduction",
         },
       ]);
-      proposeEscrowDeduction(pot.id, address, amountBase, reasonNote);
+      if (reasonNote.trim()) {
+        saveLocalPotMeta(pot.potAddress, {
+          reasonNotes: { [rHash]: reasonNote.trim() },
+        });
+      }
     });
   }
 
   async function handleClaimFullRefund() {
-    if (!pot || !address) return;
+    if (!pot) return;
     await runAction("fullRefund", async () => {
       const data = encodeFunctionData({
-        abi: ESCROW_ABI,
+        abi: depositEscrowAbi,
         functionName: "claimFullRefund",
       });
       await sendTx([
@@ -205,15 +189,14 @@ export default function DepositEscrowPage({
           label: "Trigger full deposit refund",
         },
       ]);
-      claimEscrowFullRefund(pot.id, address);
     });
   }
 
   async function handleDispute() {
-    if (!pot || !address) return;
+    if (!pot) return;
     await runAction("dispute", async () => {
       const data = encodeFunctionData({
-        abi: ESCROW_ABI,
+        abi: depositEscrowAbi,
         functionName: "dispute",
       });
       await sendTx([
@@ -223,7 +206,6 @@ export default function DepositEscrowPage({
           label: "Dispute proposed deduction",
         },
       ]);
-      disputeEscrow(pot.id, address);
     });
   }
 
@@ -231,7 +213,7 @@ export default function DepositEscrowPage({
     if (!pot) return;
     await runAction("finalize", async () => {
       const data = encodeFunctionData({
-        abi: ESCROW_ABI,
+        abi: depositEscrowAbi,
         functionName: "finalize",
       });
       await sendTx([
@@ -241,17 +223,16 @@ export default function DepositEscrowPage({
           label: "Finalize deposit settlement",
         },
       ]);
-      finalizeEscrow(pot.id);
     });
   }
 
   async function handleResolve(e: React.FormEvent) {
     e.preventDefault();
-    if (!pot || !address) return;
+    if (!pot) return;
     await runAction("resolve", async () => {
       const amountBase = inrToUsdcBase(resolveInrInput);
       const data = encodeFunctionData({
-        abi: ESCROW_ABI,
+        abi: depositEscrowAbi,
         functionName: "resolve",
         args: [amountBase],
       });
@@ -262,7 +243,6 @@ export default function DepositEscrowPage({
           label: "Mediator resolve deposit dispute",
         },
       ]);
-      resolveEscrow(pot.id, address, amountBase);
     });
   }
 
@@ -270,7 +250,7 @@ export default function DepositEscrowPage({
     if (!pot) return;
     await runAction("timeoutRefund", async () => {
       const data = encodeFunctionData({
-        abi: ESCROW_ABI,
+        abi: depositEscrowAbi,
         functionName: "claimTimeoutRefund",
       });
       await sendTx([
@@ -280,15 +260,14 @@ export default function DepositEscrowPage({
           label: "Claim mediator timeout refund",
         },
       ]);
-      claimEscrowTimeoutRefund(pot.id);
     });
   }
 
   async function handlePullRefund() {
-    if (!pot || !address) return;
+    if (!pot) return;
     await runAction("pullRefund", async () => {
       const data = encodeFunctionData({
-        abi: ESCROW_ABI,
+        abi: depositEscrowAbi,
         functionName: "claimRefund",
       });
       await sendTx([
@@ -298,7 +277,6 @@ export default function DepositEscrowPage({
           label: "Pull my deposit refund",
         },
       ]);
-      claimEscrowRefund(pot.id, address);
     });
   }
 
@@ -325,7 +303,7 @@ export default function DepositEscrowPage({
       <div className="flex flex-col gap-1">
         <h1 className="page-title">Deposit escrow</h1>
         <p className="text-sm text-[var(--color-muted)]">
-          {pot.name} ({user ? `Acting as ${user.name}` : "Preview mode"})
+          {pot.name} ({user ? `Acting as ${user.name}` : "Sign in to act"})
         </p>
       </div>
 
@@ -366,7 +344,9 @@ export default function DepositEscrowPage({
       <div className="entry">
         <div className="entry-head flex items-baseline justify-between gap-3">
           <div>
-            <span className="text-xs opacity-80 block">Total held in escrow</span>
+            <span className="text-xs opacity-80 block">
+              Total held in escrow
+            </span>
             <span className="num text-2xl font-semibold">
               {formatInrFromUsdcBase(escrow.totalDeposited)} of{" "}
               {formatInrFromUsdcBase(pot.params.depositAmount)}
@@ -484,16 +464,15 @@ export default function DepositEscrowPage({
             </p>
           )}
 
-          {/* Tenant Deposit Action */}
           {member &&
             !memberHasDeposited &&
             chainTime <= escrow.leaseEnd &&
             escrow.status === "Held" && (
               <button
                 type="button"
-                onClick={handleDeposit}
+                onClick={() => void handleDeposit()}
                 disabled={busyAction !== null}
-                className="btn btn-primary w-full"
+                className="btn btn-primary whitespace-nowrap w-full"
               >
                 {busyAction === "deposit" ? (
                   <>
@@ -513,7 +492,6 @@ export default function DepositEscrowPage({
               </button>
             )}
 
-          {/* Landlord Propose Deduction */}
           {isLandlord &&
             escrow.status === "Held" &&
             chainTime > escrow.leaseEnd &&
@@ -577,13 +555,12 @@ export default function DepositEscrowPage({
               </form>
             )}
 
-          {/* Tenant Full Refund Trigger when claim window elapsed with no proposal */}
           {member &&
             escrow.status === "Held" &&
             chainTime > claimDeadline && (
               <button
                 type="button"
-                onClick={handleClaimFullRefund}
+                onClick={() => void handleClaimFullRefund()}
                 disabled={busyAction !== null}
                 className="btn btn-primary w-full"
               >
@@ -593,13 +570,12 @@ export default function DepositEscrowPage({
               </button>
             )}
 
-          {/* Proposed State Actions: Dispute or Finalize */}
           {escrow.status === "Proposed" && (
             <div className="flex flex-col gap-2">
               {member && chainTime <= disputeDeadline && (
                 <button
                   type="button"
-                  onClick={handleDispute}
+                  onClick={() => void handleDispute()}
                   disabled={busyAction !== null}
                   className="btn btn-primary w-full"
                 >
@@ -614,7 +590,7 @@ export default function DepositEscrowPage({
               {chainTime > disputeDeadline && (
                 <button
                   type="button"
-                  onClick={handleFinalize}
+                  onClick={() => void handleFinalize()}
                   disabled={busyAction !== null}
                   className="btn btn-primary w-full"
                 >
@@ -626,7 +602,6 @@ export default function DepositEscrowPage({
             </div>
           )}
 
-          {/* Disputed State Actions: Mediator Resolve or Timeout Refund */}
           {escrow.status === "Disputed" && (
             <div className="flex flex-col gap-3">
               {isMediator && chainTime < mediatorDeadline && (
@@ -668,7 +643,7 @@ export default function DepositEscrowPage({
               {chainTime >= mediatorDeadline && (
                 <button
                   type="button"
-                  onClick={handleTimeoutRefund}
+                  onClick={() => void handleTimeoutRefund()}
                   disabled={busyAction !== null}
                   className="btn btn-primary w-full"
                 >
@@ -680,11 +655,10 @@ export default function DepositEscrowPage({
             </div>
           )}
 
-          {/* Settled State: Each Tenant Pulls Own Refund */}
           {escrow.status === "Settled" && member && (
             <button
               type="button"
-              onClick={handlePullRefund}
+              onClick={() => void handlePullRefund()}
               disabled={
                 busyAction !== null ||
                 memberRefundClaimed ||
@@ -704,7 +678,10 @@ export default function DepositEscrowPage({
         </div>
       </div>
 
-      <section className="flex flex-col gap-3" aria-labelledby="tenant-escrow-heading">
+      <section
+        className="flex flex-col gap-3"
+        aria-labelledby="tenant-escrow-heading"
+      >
         <h2 id="tenant-escrow-heading" className="section-heading">
           Tenant deposit shares (pull-based)
         </h2>
@@ -717,7 +694,8 @@ export default function DepositEscrowPage({
               m.memberIndex
             );
             const deposited = escrow.depositedByAddress[m.address] ?? 0n;
-            const entitlement = escrow.refundEntitlementByAddress[m.address] ?? 0n;
+            const entitlement =
+              escrow.refundEntitlementByAddress[m.address] ?? 0n;
             const claimed = Boolean(escrow.refundClaimedByAddress[m.address]);
             return (
               <div

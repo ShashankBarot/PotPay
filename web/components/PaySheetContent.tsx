@@ -2,12 +2,14 @@
 
 import React, { useState } from "react";
 import { CheckCircle2, Loader2, ShieldCheck, X } from "lucide-react";
-import { encodeFunctionData, parseAbi } from "viem";
+import { encodeFunctionData } from "viem";
+import { mockUSDCAbi } from "@/lib/abi/MockUSDC";
+import { rentPotAbi } from "@/lib/abi/RentPot";
 import { useAuth } from "@/lib/auth/useAuth";
 import { getDeploymentConfig } from "@/lib/deployments";
-import { mapContractError } from "@/lib/errors";
-import type { RentPotRecord } from "@/lib/mock-data";
+import { formatChainError, mapContractError } from "@/lib/errors";
 import { usePotStore } from "@/lib/pot-store";
+import type { RentPotRecord } from "@/lib/pot-types";
 import {
   formatInrFromUsdcBase,
   formatUsdcBase,
@@ -17,11 +19,6 @@ import {
   usdcBaseToInr,
 } from "@/lib/rate";
 import { FaucetButton } from "./FaucetButton";
-
-const BATCH_SIGS = parseAbi([
-  "function approve(address spender, uint256 amount) returns (bool)",
-  "function contribute(uint256 amount)",
-]);
 
 interface PaySheetContentProps {
   pot: RentPotRecord;
@@ -35,7 +32,7 @@ export function PaySheetContent({
   onSuccess,
 }: PaySheetContentProps) {
   const { user, address, signIn, sendTx } = useAuth();
-  const { contributeToPot } = usePotStore();
+  const { refreshPots } = usePotStore();
 
   const currentCycle = pot.cycles[pot.settledCycles] ?? pot.cycles[0];
   const currentMember = address
@@ -54,10 +51,11 @@ export function PaySheetContent({
     ) ??
     pot.members[0];
 
-  const alreadyContributedBase =
-    currentCycle?.contributedByAddress[activeMember.address] ?? 0n;
+  const alreadyContributedBase = activeMember
+    ? currentCycle?.contributedByAddress[activeMember.address] ?? 0n
+    : 0n;
   const remainingShareBase =
-    activeMember.shareUsdcBase > alreadyContributedBase
+    activeMember && activeMember.shareUsdcBase > alreadyContributedBase
       ? activeMember.shareUsdcBase - alreadyContributedBase
       : 0n;
 
@@ -74,7 +72,6 @@ export function PaySheetContent({
   } | null>(null);
 
   const parsedInr = Number(amountInrInput);
-  // If the input matches the rounded full remaining INR, send exact remainingShareBase to avoid losing dust.
   const fullRemainingInr = Math.round(usdcBaseToInr(remainingShareBase));
   const amountUsdcBase =
     parsedInr === fullRemainingInr && remainingShareBase > 0n
@@ -125,26 +122,22 @@ export function PaySheetContent({
     setIsSubmitting(true);
 
     try {
-      let actingUser = user;
-      let actingAddr = address;
-      if (!actingUser || !actingAddr) {
-        actingUser = await signIn(activeMember.email, "roommate");
-        actingAddr = activeMember.address;
+      if (!user || !address) {
+        await signIn("arjun@potpay.example", "roommate");
       }
 
       const deployment = getDeploymentConfig();
       const approveData = encodeFunctionData({
-        abi: BATCH_SIGS,
+        abi: mockUSDCAbi,
         functionName: "approve",
         args: [pot.potAddress, amountUsdcBase],
       });
       const contributeData = encodeFunctionData({
-        abi: BATCH_SIGS,
+        abi: rentPotAbi,
         functionName: "contribute",
         args: [amountUsdcBase],
       });
 
-      // Single batched confirmation: approve mUSDC + contribute
       const txHash = await sendTx([
         {
           to: deployment.mockUsdc,
@@ -158,12 +151,12 @@ export function PaySheetContent({
         },
       ]);
 
-      contributeToPot(pot.id, actingUser, actingAddr, amountUsdcBase);
+      await refreshPots();
       setPaidResult({ txHash, amountUsdcBase });
       onSuccess?.(txHash, amountUsdcBase);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : "Could not process contribution."
+        formatChainError(err, { shareUsdcBase: remainingShareBase })
       );
     } finally {
       setIsSubmitting(false);
@@ -192,19 +185,25 @@ export function PaySheetContent({
 
         <div className="ruled">
           <div className="py-3 flex items-center justify-between gap-4">
-            <span className="text-sm text-[var(--color-muted)]">Amount added</span>
+            <span className="text-sm text-[var(--color-muted)]">
+              Amount added
+            </span>
             <span className="num text-base font-medium">
               {formatInrFromUsdcBase(paidResult.amountUsdcBase)}
             </span>
           </div>
           <div className="py-3 flex items-center justify-between gap-4">
-            <span className="text-sm text-[var(--color-muted)]">Batched calls</span>
+            <span className="text-sm text-[var(--color-muted)]">
+              Batched calls
+            </span>
             <span className="text-xs text-[var(--color-ink-2)]">
               approve + contribute (1 confirm)
             </span>
           </div>
           <div className="py-3 flex items-center justify-between gap-4">
-            <span className="text-sm text-[var(--color-muted)]">Network fee</span>
+            <span className="text-sm text-[var(--color-muted)]">
+              Demo label
+            </span>
             <span className="num text-sm text-[var(--color-green)]">
               {NETWORK_FEE_TEXT}
             </span>
@@ -234,11 +233,15 @@ export function PaySheetContent({
     <form onSubmit={handleConfirm} className="flex flex-col">
       <div className="entry-head flex items-start justify-between gap-3">
         <div>
-          <h2 id="pay-sheet-title" className="section-heading text-[var(--color-paper-2)]">
+          <h2
+            id="pay-sheet-title"
+            className="section-heading text-[var(--color-paper-2)]"
+          >
             Pay rent share
           </h2>
           <p className="text-sm opacity-85 mt-1">
-            {pot.name}, Cycle {pot.settledCycles + 1} of {String(pot.params.cycles)}
+            {pot.name}, Cycle {pot.settledCycles + 1} of{" "}
+            {String(pot.params.cycles)}
           </p>
         </div>
         {onClose && (
@@ -258,7 +261,14 @@ export function PaySheetContent({
           <FaucetButton compact />
         </div>
 
-        {remainingShareBase === 0n ? (
+        {!currentMember ? (
+          <div className="ruled">
+            <div className="py-3 text-sm text-[var(--color-error)]">
+              Current persona is not a joined member of this pot. Switch
+              accounts in the Demo panel or join first.
+            </div>
+          </div>
+        ) : remainingShareBase === 0n ? (
           <div className="ruled">
             <div className="py-3 text-sm text-[var(--color-ink-2)]">
               Your full share of{" "}
@@ -309,13 +319,13 @@ export function PaySheetContent({
             <span className="text-sm text-[var(--color-muted)]">Landlord</span>
             <span className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--color-ink)]">
               <span>{pot.landlordDisplayName}</span>
-              {pot.landlordEmailVerified && (
+              {pot.landlordAddress && (
                 <span
                   className="pill pill-green"
-                  title="Verified by email sign-in in prototype (not KYC)"
+                  title="Claimed landlord slot on-chain"
                 >
                   <ShieldCheck size={13} aria-hidden="true" />
-                  <span>Email verified</span>
+                  <span>Claimed</span>
                 </span>
               )}
             </span>
@@ -332,10 +342,10 @@ export function PaySheetContent({
 
           <div className="py-3 flex items-center justify-between gap-4">
             <span className="text-sm text-[var(--color-muted)]">
-              {NETWORK_FEE_TEXT}
+              Demo fee display
             </span>
             <span className="num text-sm font-medium text-[var(--color-green)]">
-              ₹0 (Sponsored)
+              {NETWORK_FEE_TEXT}
             </span>
           </div>
 
@@ -351,7 +361,12 @@ export function PaySheetContent({
 
         <button
           type="submit"
-          disabled={isSubmitting || remainingShareBase === 0n || !isValidAmount}
+          disabled={
+            isSubmitting ||
+            !currentMember ||
+            remainingShareBase === 0n ||
+            !isValidAmount
+          }
           className="btn btn-primary whitespace-nowrap w-full"
         >
           {isSubmitting ? (

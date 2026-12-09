@@ -1,84 +1,114 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
+import { createPublicClient, http } from "viem";
+import { getActiveChain, getActiveChainKey, getActiveRpcUrl } from "./chains";
 
 /**
- * Deterministic initial block timestamp (2026-12-09T09:00:00Z) used as the
- * mocked chainTime source until wired to live block timestamps.
- * Never call Date.now() for countdowns or contract window checks.
+ * Fallback chain timestamp before the first block arrives from RPC.
+ * All countdowns and window checks read the latest block.timestamp from chain.
  */
 export const INITIAL_CHAIN_TIME = 1796806800;
 
-const STORAGE_KEY = "potpay.mock.chainTime.v1";
-const CHAIN_TIME_EVENT = "potpay-chain-time-change";
+const listeners = new Set<() => void>();
+let latestChainTime = INITIAL_CHAIN_TIME;
+let isChainConnected = false;
 
-let memoryChainTime = INITIAL_CHAIN_TIME;
-
-function readChainTime(): number {
-  if (typeof window === "undefined") return INITIAL_CHAIN_TIME;
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return memoryChainTime;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) && parsed > 0
-      ? Math.floor(parsed)
-      : memoryChainTime;
-  } catch {
-    return memoryChainTime;
-  }
-}
-
-function writeChainTime(nextSeconds: number) {
-  const normalized = Math.max(1, Math.floor(nextSeconds));
-  memoryChainTime = normalized;
-  if (typeof window !== "undefined") {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, String(normalized));
-      window.dispatchEvent(new Event(CHAIN_TIME_EVENT));
-    } catch {
-      // Ignore storage failures in private browsing.
-    }
-  }
+function notify() {
+  listeners.forEach((listener) => listener());
 }
 
 function subscribeChainTime(onChange: () => void): () => void {
-  if (typeof window === "undefined") return () => {};
-  const handler = () => onChange();
-  window.addEventListener("storage", handler);
-  window.addEventListener(CHAIN_TIME_EVENT, handler);
+  listeners.add(onChange);
   return () => {
-    window.removeEventListener("storage", handler);
-    window.removeEventListener(CHAIN_TIME_EVENT, handler);
+    listeners.delete(onChange);
   };
 }
 
+function getSnapshot(): number {
+  return latestChainTime;
+}
+
+function getClient() {
+  return createPublicClient({
+    chain: getActiveChain(),
+    transport: http(getActiveRpcUrl()),
+  });
+}
+
 export function getChainTime(): number {
-  return readChainTime();
+  return latestChainTime;
 }
 
-export function setChainTime(timestampSeconds: number): number {
-  writeChainTime(timestampSeconds);
-  return readChainTime();
+export function getIsChainConnected(): boolean {
+  return isChainConnected;
 }
 
-export function advanceChainTime(deltaSeconds: number): number {
-  const current = readChainTime();
-  const next = current + Math.max(0, Math.floor(deltaSeconds));
-  writeChainTime(next);
-  return next;
+export async function refreshChainTime(): Promise<number> {
+  try {
+    const client = getClient();
+    const block = await client.getBlock({ blockTag: "latest" });
+    const ts = Number(block.timestamp);
+    if (Number.isFinite(ts) && ts > 0) {
+      isChainConnected = true;
+      if (ts !== latestChainTime) {
+        latestChainTime = ts;
+        notify();
+      }
+    }
+  } catch {
+    isChainConnected = false;
+  }
+  return latestChainTime;
 }
 
-export function resetChainTime(): number {
-  writeChainTime(INITIAL_CHAIN_TIME);
-  return INITIAL_CHAIN_TIME;
+/**
+ * Advances local Anvil time via evm_increaseTime / anvil_increaseTime + evm_mine.
+ * Only permitted when NEXT_PUBLIC_CHAIN is anvil.
+ */
+export async function warpChainTime(deltaSeconds: number): Promise<number> {
+  if (getActiveChainKey() !== "anvil") {
+    throw new Error("Time-warp is only available on local Anvil.");
+  }
+  const seconds = Math.max(1, Math.floor(deltaSeconds));
+  const client = getClient();
+
+  try {
+    await client.request({
+      method: "anvil_increaseTime" as never,
+      params: [seconds] as never,
+    });
+  } catch {
+    await client.request({
+      method: "evm_increaseTime" as never,
+      params: [seconds] as never,
+    });
+  }
+
+  await client.request({
+    method: "evm_mine" as never,
+    params: [] as never,
+  });
+
+  return refreshChainTime();
 }
 
 export function useChainTime(): number {
-  return useSyncExternalStore(
+  const value = useSyncExternalStore(
     subscribeChainTime,
-    readChainTime,
+    getSnapshot,
     () => INITIAL_CHAIN_TIME
   );
+
+  useEffect(() => {
+    void refreshChainTime();
+    const timer = setInterval(() => {
+      void refreshChainTime();
+    }, 3000);
+    return () => clearInterval(timer);
+  }, []);
+
+  return value;
 }
 
 export function formatChainDate(timestampSeconds: number): string {
@@ -91,15 +121,17 @@ export function formatChainDate(timestampSeconds: number): string {
 }
 
 export function formatChainDateTime(timestampSeconds: number): string {
-  return new Intl.DateTimeFormat("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-    timeZone: "UTC",
-  }).format(new Date(timestampSeconds * 1000)) + " UTC";
+  return (
+    new Intl.DateTimeFormat("en-GB", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+      timeZone: "UTC",
+    }).format(new Date(timestampSeconds * 1000)) + " UTC"
+  );
 }
 
 export function formatCountdownSeconds(
@@ -151,11 +183,8 @@ export function getCycleWindowState(params: {
   const isDue = nowChainTime >= dueDate;
   const isCancelOpen = nowChainTime < cancelDeadline;
   const isPastGrace = nowChainTime > graceDeadline;
-  // RentPot.sol: late = fundedTimestamp > dueDate + grace
   const isLate = fundedAt > 0 && fundedAt > graceDeadline;
-  // RentPot.sol: markFailed requires block.timestamp > dueDate + refundAfter
   const isRefundReady = nowChainTime > refundDeadline;
-  // RentPot.sol: contribute reverts CycleExpired when block.timestamp > dueDate + refundAfter
   const isContributionExpired = nowChainTime > refundDeadline;
 
   return {

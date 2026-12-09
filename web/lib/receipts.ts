@@ -1,6 +1,5 @@
 import { getExplorerTxUrl, type SupportedChainKey } from "./chains";
-import { getDeploymentConfig } from "./deployments";
-import type { RentPotRecord, RentReleasedReceipt } from "./mock-data";
+import type { RentPotRecord, RentReleasedReceipt } from "./pot-types";
 
 export function getReceiptById(
   receipts: RentReleasedReceipt[],
@@ -10,7 +9,7 @@ export function getReceiptById(
 }
 
 /**
- * Models a receipt directly from RentPot's emitted RentReleased event:
+ * Builds a receipt directly from an on-chain RentReleased event log:
  * RentReleased(uint256 indexed receiptId, uint256 indexed cycle, address indexed landlord, uint256 amount, uint256 fundedAt, bool late)
  */
 export function buildReceiptFromRentReleasedEvent(params: {
@@ -22,16 +21,15 @@ export function buildReceiptFromRentReleasedEvent(params: {
   fundedAt: number;
   late: boolean;
   txHash: `0x${string}`;
-  blockNumber?: number;
+  blockNumber: number;
   chainKey: SupportedChainKey;
 }): RentReleasedReceipt {
-  const deployment = getDeploymentConfig(params.chainKey);
   const dueDate =
     Number(params.pot.params.firstDue) +
     params.cycle * Number(params.pot.params.period);
 
   return {
-    id: `rcp-${params.pot.id}-c${params.cycle + 1}`,
+    id: `${params.pot.potAddress.toLowerCase()}-c${params.cycle + 1}-r${params.receiptId.toString()}`,
     receiptId: params.receiptId,
     cycle: params.cycle,
     landlord: params.landlord,
@@ -44,14 +42,13 @@ export function buildReceiptFromRentReleasedEvent(params: {
     totalCycles: Number(params.pot.params.cycles),
     dueDate,
     landlordDisplayName: params.pot.landlordDisplayName,
-    landlordEmailVerified: params.pot.landlordEmailVerified,
     payers: params.pot.members.map((member) => ({
       name: member.name,
       address: member.address,
       shareUsdcBase: member.shareUsdcBase,
     })),
     txHash: params.txHash,
-    blockNumber: params.blockNumber ?? deployment.deploymentBlock + 10,
+    blockNumber: params.blockNumber,
     chainKey: params.chainKey,
     explorerUrl: getExplorerTxUrl(params.txHash, params.chainKey),
   };

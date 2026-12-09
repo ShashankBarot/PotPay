@@ -1,5 +1,21 @@
+import {
+  BaseError,
+  ContractFunctionRevertedError,
+  decodeErrorResult,
+} from "viem";
+import { depositEscrowAbi } from "./abi/DepositEscrow";
+import { mockUSDCAbi } from "./abi/MockUSDC";
+import { potFactoryAbi } from "./abi/PotFactory";
+import { rentPotAbi } from "./abi/RentPot";
 import { formatChainDateTime } from "./chainTime";
 import { formatInrFromUsdcBase } from "./rate";
+
+const COMBINED_ABI = [
+  ...mockUSDCAbi,
+  ...potFactoryAbi,
+  ...rentPotAbi,
+  ...depositEscrowAbi,
+] as const;
 
 export interface ErrorContext {
   shareUsdcBase?: bigint;
@@ -10,9 +26,19 @@ export interface ErrorContext {
 export type ContractErrorName =
   // PotFactory
   | "InvalidRentParams"
+  | "InvalidPotIndex"
   | "WrongToken"
-  // MockUSDC
+  // MockUSDC & ERC20
   | "FaucetCooldownActive"
+  | "ERC20InsufficientAllowance"
+  | "ERC20InsufficientBalance"
+  | "ERC20InvalidApprover"
+  | "ERC20InvalidReceiver"
+  | "ERC20InvalidSender"
+  | "ERC20InvalidSpender"
+  // Shared OZ
+  | "ReentrancyGuardReentrantCall"
+  | "SafeERC20FailedOperation"
   // RentPot constructor & configuration
   | "InvalidCreator"
   | "InvalidToken"
@@ -78,13 +104,27 @@ export const CONTRACT_ERROR_MAP: Record<ContractErrorName, ErrorTranslator> = {
   // PotFactory
   InvalidRentParams: () =>
     "One or more pot parameters failed contract validation.",
+  InvalidPotIndex: () => "Requested pot index does not exist on the factory.",
   WrongToken: () =>
     "This pot must use the factory's configured mUSDC token.",
-  // MockUSDC
+  // MockUSDC & ERC20
   FaucetCooldownActive: (ctx) =>
     ctx?.availableAtTs
       ? `Faucet cooldown is active until ${formatChainDateTime(ctx.availableAtTs)}.`
       : "Faucet cooldown is active. Wait until the hourly limit resets.",
+  ERC20InsufficientAllowance: () =>
+    "Token allowance is too low. Re-run the batched approve and action step.",
+  ERC20InsufficientBalance: () =>
+    "Your mUSDC balance is too low. Mint test mUSDC from the faucet first.",
+  ERC20InvalidApprover: () => "Invalid token approver address.",
+  ERC20InvalidReceiver: () => "Invalid token receiver address.",
+  ERC20InvalidSender: () => "Invalid token sender address.",
+  ERC20InvalidSpender: () => "Invalid token spender address.",
+  // Shared OZ
+  ReentrancyGuardReentrantCall: () =>
+    "Reentrant contract call rejected.",
+  SafeERC20FailedOperation: () =>
+    "mUSDC token transfer failed. Check your balance and allowance.",
   // RentPot constructor
   InvalidCreator: () => "A valid creator address is required.",
   InvalidToken: () => "A valid mUSDC token address is required.",
@@ -179,7 +219,7 @@ export const CONTRACT_ERROR_MAP: Record<ContractErrorName, ErrorTranslator> = {
 };
 
 export const FALLBACK_CONTRACT_ERROR =
-  "Something interrupted this action. Check your inputs and try again.";
+  "Transaction failed. Check the pot state and try again.";
 
 export function mapContractError(
   errorNameOrMessage: string,
@@ -194,5 +234,64 @@ export function mapContractError(
   if (partial) {
     return CONTRACT_ERROR_MAP[partial](ctx);
   }
+  return FALLBACK_CONTRACT_ERROR;
+}
+
+/**
+ * Decodes any viem BaseError / ContractFunctionRevertedError / raw revert data
+ * against the generated ABIs and returns a plain-language message.
+ */
+export function formatChainError(err: unknown, ctx?: ErrorContext): string {
+  if (err instanceof BaseError) {
+    const reverted = err.walk(
+      (e) => e instanceof ContractFunctionRevertedError
+    ) as ContractFunctionRevertedError | null;
+
+    if (reverted?.data?.errorName) {
+      const mergedCtx: ErrorContext = { ...ctx };
+      if (
+        reverted.data.errorName === "FaucetCooldownActive" &&
+        Array.isArray(reverted.data.args) &&
+        typeof reverted.data.args[0] === "bigint"
+      ) {
+        mergedCtx.availableAtTs = Number(reverted.data.args[0]);
+      }
+      return mapContractError(reverted.data.errorName, mergedCtx);
+    }
+
+    // Fallback: inspect raw revert data hex if present in nested cause
+    const match = err.details?.match(/0x[0-9a-fA-F]{8,}/);
+    if (match) {
+      try {
+        const decoded = decodeErrorResult({
+          abi: COMBINED_ABI,
+          data: match[0] as `0x${string}`,
+        });
+        const mergedCtx: ErrorContext = { ...ctx };
+        if (
+          decoded.errorName === "FaucetCooldownActive" &&
+          Array.isArray(decoded.args) &&
+          typeof decoded.args[0] === "bigint"
+        ) {
+          mergedCtx.availableAtTs = Number(decoded.args[0]);
+        }
+        return mapContractError(decoded.errorName, mergedCtx);
+      } catch {
+        // Not a known custom error selector
+      }
+    }
+
+    const fromText = mapContractError(err.shortMessage || err.message, ctx);
+    if (fromText !== FALLBACK_CONTRACT_ERROR) {
+      return fromText;
+    }
+    return err.shortMessage || FALLBACK_CONTRACT_ERROR;
+  }
+
+  if (err instanceof Error) {
+    const mapped = mapContractError(err.message, ctx);
+    return mapped !== FALLBACK_CONTRACT_ERROR ? mapped : err.message;
+  }
+
   return FALLBACK_CONTRACT_ERROR;
 }

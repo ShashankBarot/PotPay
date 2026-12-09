@@ -2,43 +2,60 @@
 
 import React, { useState } from "react";
 import { Coins, Loader2 } from "lucide-react";
+import { encodeFunctionData } from "viem";
+import { mockUSDCAbi } from "@/lib/abi/MockUSDC";
 import { useAuth } from "@/lib/auth/useAuth";
 import { formatCountdownSeconds, useChainTime } from "@/lib/chainTime";
 import { getDeploymentConfig } from "@/lib/deployments";
-import { FAUCET_AMOUNT_BASE, usePotStore } from "@/lib/pot-store";
-import { formatInrFromUsdcBase, formatUsdcBase } from "@/lib/rate";
+import { formatChainError } from "@/lib/errors";
+import { usePotStore } from "@/lib/pot-store";
+import {
+  formatInrFromUsdcBase,
+  formatUsdcBase,
+  USDC_UNIT,
+} from "@/lib/rate";
+
+const FAUCET_AMOUNT_BASE = 1_000n * USDC_UNIT;
 
 export function FaucetButton({ compact = false }: { compact?: boolean }) {
   const { user, address, signIn, sendTx } = useAuth();
-  const { getFaucetState, claimFaucet } = usePotStore();
+  const {
+    userUsdcBalance,
+    faucetAvailableAt,
+    contractsDeployed,
+    refreshPots,
+  } = usePotStore();
   const chainTime = useChainTime();
 
   const [isMinting, setIsMinting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const faucetState = getFaucetState(address);
-  const inCooldown = faucetState.cooldownRemainingSeconds > 0;
+  const cooldownRemaining = Math.max(0, faucetAvailableAt - chainTime);
+  const inCooldown = cooldownRemaining > 0;
 
   async function handleFaucet() {
     setErrorMsg(null);
     setIsMinting(true);
     try {
-      let targetAddress = address;
-      if (!user || !targetAddress) {
+      if (!user || !address) {
         await signIn("arjun@potpay.example", "roommate");
-        targetAddress = "0xA1048F29C01E4B9031A6D5E2B790C41288C2410A";
       }
       const dep = getDeploymentConfig();
+      const data = encodeFunctionData({
+        abi: mockUSDCAbi,
+        functionName: "faucet",
+      });
       await sendTx([
         {
           to: dep.mockUsdc,
-          label: "Mint 1,000 mUSDC from test faucet",
+          data,
+          label: "Mint 1,000 mUSDC from MockUSDC faucet",
         },
       ]);
-      claimFaucet(targetAddress);
+      await refreshPots();
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : "Could not mint test mUSDC."
+        formatChainError(err, { availableAtTs: faucetAvailableAt })
       );
     } finally {
       setIsMinting(false);
@@ -50,18 +67,18 @@ export function FaucetButton({ compact = false }: { compact?: boolean }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <span className="text-xs text-[var(--color-muted)] block">
-            Test balance (mUSDC)
+            Wallet balance (mUSDC)
           </span>
           <span className="num text-sm font-medium text-[var(--color-ink)]">
-            {formatInrFromUsdcBase(faucetState.balanceBase)} (
-            {formatUsdcBase(faucetState.balanceBase)})
+            {formatInrFromUsdcBase(userUsdcBalance)} (
+            {formatUsdcBase(userUsdcBalance)})
           </span>
         </div>
 
         <button
           type="button"
           onClick={handleFaucet}
-          disabled={isMinting || inCooldown}
+          disabled={isMinting || inCooldown || !contractsDeployed}
           className="btn btn-sm whitespace-nowrap"
           title="Mint 1,000 test mUSDC once per hour"
         >
@@ -74,8 +91,7 @@ export function FaucetButton({ compact = false }: { compact?: boolean }) {
             <>
               <Coins size={14} aria-hidden="true" />
               <span className="num">
-                Cooldown{" "}
-                {formatCountdownSeconds(faucetState.availableAt, chainTime)}
+                Cooldown {formatCountdownSeconds(faucetAvailableAt, chainTime)}
               </span>
             </>
           ) : (

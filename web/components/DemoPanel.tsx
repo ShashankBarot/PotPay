@@ -1,25 +1,45 @@
 "use client";
 
 import React, { useState } from "react";
-import { Clock, RotateCcw, SlidersHorizontal, X } from "lucide-react";
-import { DEMO_PERSONAS } from "@/lib/auth/AuthProvider";
+import { Clock, RefreshCw, SlidersHorizontal, X } from "lucide-react";
+import {
+  ANVIL_DEPLOYER_ADDRESS,
+  DEMO_PERSONAS,
+} from "@/lib/auth/AuthProvider";
 import { useAuth } from "@/lib/auth/useAuth";
 import { getActiveChainKey } from "@/lib/chains";
 import {
-  advanceChainTime,
   formatChainDateTime,
   useChainTime,
+  warpChainTime,
 } from "@/lib/chainTime";
 import { usePotStore } from "@/lib/pot-store";
 
 export function DemoPanel() {
   const { user, signIn } = useAuth();
-  const { keeperEnabled, setKeeperEnabled, resetDemo } = usePotStore();
+  const { refreshPots } = usePotStore();
   const chainTime = useChainTime();
   const chainKey = getActiveChainKey();
   const isAnvil = chainKey === "anvil";
 
   const [isOpen, setIsOpen] = useState(false);
+  const [warping, setWarping] = useState(false);
+  const [warpError, setWarpError] = useState<string | null>(null);
+
+  async function handleWarp(seconds: number) {
+    setWarpError(null);
+    setWarping(true);
+    try {
+      await warpChainTime(seconds);
+      await refreshPots();
+    } catch (err) {
+      setWarpError(
+        err instanceof Error ? err.message : "Could not warp Anvil time."
+      );
+    } finally {
+      setWarping(false);
+    }
+  }
 
   return (
     <div className="no-print">
@@ -62,7 +82,11 @@ export function DemoPanel() {
           <div className="p-4 flex flex-col gap-4 text-sm">
             <div className="flex flex-col gap-2">
               <span className="text-xs font-medium text-[var(--color-muted)]">
-                Persona switcher
+                Anvil accounts 1..6 (account 0 deployer:{" "}
+                <span className="num">
+                  {ANVIL_DEPLOYER_ADDRESS.slice(0, 8)}...
+                </span>
+                )
               </span>
               <div className="grid grid-cols-2 gap-1.5">
                 {DEMO_PERSONAS.map((persona) => {
@@ -74,7 +98,7 @@ export function DemoPanel() {
                       key={persona.user.id}
                       type="button"
                       onClick={() =>
-                        signIn(persona.user.email, persona.user.role)
+                        void signIn(persona.user.email, persona.user.role)
                       }
                       className={
                         active ? "btn btn-primary btn-sm" : "btn btn-sm"
@@ -82,7 +106,8 @@ export function DemoPanel() {
                       aria-pressed={active}
                     >
                       <span className="truncate">
-                        {persona.user.name.split(" ")[0]} ({persona.user.role})
+                        #{persona.anvilIndex} {persona.user.name.split(" ")[0]}{" "}
+                        ({persona.user.role})
                       </span>
                     </button>
                   );
@@ -94,7 +119,7 @@ export function DemoPanel() {
               <div className="pt-3 border-t border-[var(--color-rule)] flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-[var(--color-muted)]">
-                    Anvil time-warp (block.timestamp)
+                    Anvil time-warp (evm_increaseTime + evm_mine)
                   </span>
                   <Clock
                     size={14}
@@ -105,40 +130,50 @@ export function DemoPanel() {
                 <div className="grid grid-cols-5 gap-1.5">
                   <button
                     type="button"
-                    onClick={() => advanceChainTime(30)}
+                    disabled={warping}
+                    onClick={() => void handleWarp(30)}
                     className="btn btn-sm px-1"
                   >
                     <span className="num">+30s</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => advanceChainTime(120)}
+                    disabled={warping}
+                    onClick={() => void handleWarp(120)}
                     className="btn btn-sm px-1"
                   >
                     <span className="num">+2m</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => advanceChainTime(3600)}
+                    disabled={warping}
+                    onClick={() => void handleWarp(3600)}
                     className="btn btn-sm px-1"
                   >
                     <span className="num">+1h</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => advanceChainTime(86400)}
+                    disabled={warping}
+                    onClick={() => void handleWarp(86400)}
                     className="btn btn-sm px-1"
                   >
                     <span className="num">+1d</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => advanceChainTime(2592000)}
+                    disabled={warping}
+                    onClick={() => void handleWarp(2592000)}
                     className="btn btn-sm px-1"
                   >
                     <span className="num">+30d</span>
                   </button>
                 </div>
+                {warpError && (
+                  <p className="text-xs text-[var(--color-error)]">
+                    {warpError}
+                  </p>
+                )}
               </div>
             ) : (
               <div className="pt-3 border-t border-[var(--color-rule)] text-xs text-[var(--color-muted)]">
@@ -147,35 +182,14 @@ export function DemoPanel() {
               </div>
             )}
 
-            <div className="pt-3 border-t border-[var(--color-rule)] flex items-center justify-between gap-3">
-              <div>
-                <span className="font-medium block text-[var(--color-ink)]">
-                  Keeper automation
-                </span>
-                <span className="text-xs text-[var(--color-muted)]">
-                  Auto-calls release() and markFailed() on due timestamps
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setKeeperEnabled(!keeperEnabled)}
-                className={
-                  keeperEnabled ? "btn btn-primary btn-sm" : "btn btn-sm"
-                }
-                aria-pressed={keeperEnabled}
-              >
-                {keeperEnabled ? "On" : "Off"}
-              </button>
-            </div>
-
             <div className="pt-3 border-t border-[var(--color-rule)]">
               <button
                 type="button"
-                onClick={resetDemo}
+                onClick={() => void refreshPots()}
                 className="btn btn-sm w-full"
               >
-                <RotateCcw size={14} aria-hidden="true" />
-                <span>Reset mock chain state</span>
+                <RefreshCw size={14} aria-hidden="true" />
+                <span>Refresh chain state</span>
               </button>
             </div>
           </div>
