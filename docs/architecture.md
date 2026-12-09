@@ -777,3 +777,12 @@ ledgers remain unchanged and later cycles cannot be prepaid.
 three-cycle rent release; a default and pull recovery; cancellation timing; a late but fully
 funded receipt; clean deposit refund; deduction without dispute; mediator resolution; invalid
 and repeated invite claims; and exact share totals when rent is indivisible.
+
+### 9 December 2026 — RentPot invariant handler
+
+`contracts/test/Invariants.t.sol` fuzzes join attempts, contribute, withdraw, release,
+markFailed, claimRefund, and timestamp advances through a targeted handler. The invariant
+assertions require the pot token balance to equal non-Released cycle totals minus claimed
+refunds; all member shares to sum to rent; each member's withdrawals plus refunds plus
+remaining contribution to be no greater than their successful contributions; and the
+landlord's balance to equal rent times the number of Released cycles.
