@@ -4,9 +4,18 @@ pragma solidity ^0.8.24;
 import {RentPot} from "../src/RentPot.sol";
 
 interface Vm {
+    struct Log {
+        bytes32[] topics;
+        bytes data;
+        address emitter;
+    }
+
     function warp(uint256 timestamp) external;
     function prank(address sender) external;
     function expectRevert(bytes4 revertData) external;
+    function expectEmit(bool checkTopic1, bool checkTopic2, bool checkTopic3, bool checkData, address emitter) external;
+    function recordLogs() external;
+    function getRecordedLogs() external returns (Log[] memory entries);
 }
 
 contract RentPotJoinTest {
@@ -21,7 +30,13 @@ contract RentPotJoinTest {
     bytes32 private constant JOIN_CODE = bytes32(uint256(0x1234));
     bytes32 private constant LANDLORD_CODE = bytes32(uint256(0x5678));
 
+    event MemberJoined(address indexed member, uint256 memberIndex);
+    event LandlordClaimed(address indexed landlord);
+    event PotActivated(uint256 memberCount, address indexed landlord);
+
     RentPot private pot;
+    uint256 private creatorJoinedEventCount;
+    bool private creatorJoinedEventFieldsCorrect;
 
     function setUp() public {
         vm.warp(1_800_000_000);
@@ -43,7 +58,18 @@ contract RentPotJoinTest {
         params.disputeWindow = 7 days;
         params.mediatorTimeout = 14 days;
 
+        vm.recordLogs();
         pot = new RentPot(CREATOR, params);
+        Vm.Log[] memory constructorLogs = vm.getRecordedLogs();
+        bytes32 memberJoinedTopic = keccak256("MemberJoined(address,uint256)");
+        for (uint256 i; i < constructorLogs.length; ++i) {
+            Vm.Log memory entry = constructorLogs[i];
+            if (entry.emitter == address(pot) && entry.topics.length == 2 && entry.topics[0] == memberJoinedTopic) {
+                creatorJoinedEventCount += 1;
+                creatorJoinedEventFieldsCorrect = entry.topics[1] == bytes32(uint256(uint160(CREATOR)))
+                    && abi.decode(entry.data, (uint256)) == 1;
+            }
+        }
     }
 
     function testCreatorIsAutomaticallyMemberOne() public view {
@@ -54,7 +80,14 @@ contract RentPotJoinTest {
         require(pot.memberIndex(CREATOR) == 1, "creator member index");
     }
 
+    function testConstructorEmitsMemberJoinedForCreator() public view {
+        require(creatorJoinedEventCount == 1, "creator event count");
+        require(creatorJoinedEventFieldsCorrect, "creator event fields");
+    }
+
     function testJoinAllowsSharedInviteForDifferentMembers() public {
+        vm.expectEmit(true, false, false, true, address(pot));
+        emit MemberJoined(ROOMMATE_ONE, 2);
         vm.prank(ROOMMATE_ONE);
         pot.join(JOIN_CODE);
         vm.prank(ROOMMATE_TWO);
@@ -92,6 +125,20 @@ contract RentPotJoinTest {
         pot.join(JOIN_CODE);
     }
 
+    function testJoinRejectsAfterPotIsActive() public {
+        vm.prank(ROOMMATE_ONE);
+        pot.join(JOIN_CODE);
+        vm.prank(ROOMMATE_TWO);
+        pot.join(JOIN_CODE);
+        vm.prank(LANDLORD);
+        pot.claimLandlord(LANDLORD_CODE);
+        require(pot.potStatus() == RentPot.PotStatus.Active, "pot should be active");
+
+        vm.expectRevert(RentPot.PotNotDraft.selector);
+        vm.prank(ROOMMATE_THREE);
+        pot.join(JOIN_CODE);
+    }
+
     function testClaimLandlordRejectsWrongInviteCode() public {
         vm.expectRevert(RentPot.InvalidInviteCode.selector);
         vm.prank(LANDLORD);
@@ -99,6 +146,8 @@ contract RentPotJoinTest {
     }
 
     function testClaimLandlordCanOnlyBeClaimedOnce() public {
+        vm.expectEmit(true, false, false, false, address(pot));
+        emit LandlordClaimed(LANDLORD);
         vm.prank(LANDLORD);
         pot.claimLandlord(LANDLORD_CODE);
 
@@ -131,8 +180,14 @@ contract RentPotJoinTest {
         vm.prank(ROOMMATE_TWO);
         pot.join(JOIN_CODE);
 
+        vm.recordLogs();
+        vm.expectEmit(true, false, false, false, address(pot));
+        emit LandlordClaimed(LANDLORD);
+        vm.expectEmit(false, true, false, true, address(pot));
+        emit PotActivated(3, LANDLORD);
         vm.prank(LANDLORD);
         pot.claimLandlord(LANDLORD_CODE);
+        require(_countEvents(vm.getRecordedLogs(), address(pot), keccak256("PotActivated(uint256,address)")) == 1, "activation event count");
 
         require(pot.potStatus() == RentPot.PotStatus.Active, "pot should activate");
         require(pot.landlord() == LANDLORD, "landlord address");
@@ -143,11 +198,25 @@ contract RentPotJoinTest {
         pot.claimLandlord(LANDLORD_CODE);
         vm.prank(ROOMMATE_ONE);
         pot.join(JOIN_CODE);
+        vm.recordLogs();
+        vm.expectEmit(true, false, false, true, address(pot));
+        emit MemberJoined(ROOMMATE_TWO, 3);
+        vm.expectEmit(false, true, false, true, address(pot));
+        emit PotActivated(3, LANDLORD);
         vm.prank(ROOMMATE_TWO);
         pot.join(JOIN_CODE);
+        require(_countEvents(vm.getRecordedLogs(), address(pot), keccak256("PotActivated(uint256,address)")) == 1, "activation event count");
 
         require(pot.potStatus() == RentPot.PotStatus.Active, "pot should activate");
         require(pot.landlord() == LANDLORD, "landlord address");
+    }
+
+    function _countEvents(Vm.Log[] memory logs, address emitter, bytes32 topic) private pure returns (uint256 count) {
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == emitter && logs[i].topics.length > 0 && logs[i].topics[0] == topic) {
+                count += 1;
+            }
+        }
     }
 }
 
