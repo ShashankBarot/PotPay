@@ -1,0 +1,13 @@
+{
+  "name": "potpay-keeper",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node index.ts",
+    "once": "node index.ts --once"
+  },
+  "dependencies": {
+    "viem": "^2.45.0"
+  }
+}
