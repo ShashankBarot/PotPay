@@ -693,7 +693,7 @@ that need the landlord read `rentPot.landlord()`. The tenant list is read from t
 getters. Escrow storage is: immutable `rentPot`, `token`, and `leaseEnd`; `Status` (`Held`,
 `Proposed`, `Disputed`, `Settled`); proposed amount/time and reason hash; disputed time;
 settled amount to landlord and total refund entitlement; total deposited; and per-tenant
-deposit amount, refund entitlement, and refund-claimed flag. The status transitions one-way
+deposit amount, deposited-once flag, refund entitlement, and refund-claimed flag. The status transitions one-way
 to `Settled`, at most once.
 
 `deposit()` accepts exactly the caller's share and has no amount argument. Equal shares use
@@ -715,6 +715,13 @@ dispute is made by then, `finalize()` settles. `resolve()` is allowed only when
 then pull their own refunds with `claimRefund()`, once each. In deduction/mediator settlements,
 each non-creator tenant's refund is floored proportionally to their deposit; any rounding
 remainder is assigned to the creator. No function loops to pay tenants.
+
+Timer boundaries are explicit: deposit is allowed at `leaseEnd` and rejected after it;
+proposal is allowed strictly after `leaseEnd` through `leaseEnd + claimWindow`, inclusive; full-refund
+settlement is allowed strictly after `leaseEnd + claimWindow`; dispute is allowed through
+`proposedAt + disputeWindow`, inclusive; `finalize()` is allowed strictly after that
+dispute-window boundary; mediator `resolve()` is allowed strictly before
+`disputedAt + mediatorTimeout`; timeout refund is allowed at or after that boundary.
 
 - `claimFullRefund()` — a tenant settles to full refunds when no deduction was proposed in time, or when deposits were incomplete at lease end.
 - `claimTimeoutRefund()` — anyone settles the disputed escrow to full tenant refunds once the mediator timeout is reached.
