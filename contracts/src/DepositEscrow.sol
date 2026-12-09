@@ -11,7 +11,6 @@ contract DepositEscrow is ReentrancyGuard {
 
     RentPot public immutable rentPot;
     IERC20 public immutable token;
-    address public immutable landlord;
     uint256 public immutable leaseEnd;
     uint256 public proposedAmount;
     uint256 public proposedAt;
@@ -37,6 +36,8 @@ contract DepositEscrow is ReentrancyGuard {
     error NotMember();
     error AlreadyDeposited();
     error RefundAlreadyClaimed();
+    error DepositWindowClosed();
+    error IncompleteTenantDeposits();
 
     event DepositMade(address indexed tenant, uint256 amount);
     event DeductionProposed(address indexed landlord, uint256 amount, bytes32 reasonHash, uint256 proposedAt);
@@ -51,28 +52,31 @@ contract DepositEscrow is ReentrancyGuard {
         RentPot pot = RentPot(rentPot_);
         rentPot = pot;
         token = pot.token();
-        landlord = pot.landlord();
         leaseEnd = pot.firstDue() + pot.cycles() * pot.period();
     }
 
     /// @dev Deposits the caller's exact pro-rata share. The creator (RentPot member #1)
-    /// receives the division remainder. Members and config are read from rentPot.
+    /// receives the division remainder. Deposit is open through leaseEnd; members and
+    /// config are read from rentPot. Query rentPot.landlord() when the landlord is needed.
     function deposit() external nonReentrant {}
+    /// @dev Only available if every tenant deposited the exact share by leaseEnd;
+    /// otherwise no deduction may be proposed and the full-refund path applies.
     function proposeDeduction(uint256 amount, bytes32 deductionReasonHash) external {}
-    /// @dev Anyone who is a tenant may trigger full-refund settlement if no deduction was proposed in time.
+    /// @dev A tenant triggers full-refund settlement after leaseEnd + claimWindow if
+    /// no deduction was proposed, or tenant deposits were incomplete at leaseEnd.
     function claimFullRefund() external nonReentrant {}
     function dispute() external {}
     /// @dev Set Settled once, record each tenant's entitlement, and make one landlord payment;
     /// tenants claim separately through claimRefund().
     function finalize() external nonReentrant {}
     /// @dev Set Settled once, record each tenant's entitlement, and make one landlord payment.
-    /// Resolve strictly before disputedAt + mediatorTimeout. At exact equality neither
-    /// resolve nor timeout refund is available; timeout refund is strictly after the deadline.
+    /// Resolve strictly before disputedAt + mediatorTimeout; timeout refund is available
+    /// at or after that timestamp.
     function resolve(uint256 amountToLandlord_) external nonReentrant {}
-    /// @dev After the mediator timeout, set Settled once, record full-refund entitlements,
-    /// and make one zero-value landlord settlement.
+    /// @dev At or after the mediator timeout, set Settled once, record full-refund
+    /// entitlements, and make one zero-value landlord settlement.
     function claimTimeoutRefund() external nonReentrant {}
-    /// @dev Each tenant claims once. Refund division floors per non-creator tenant;
-    /// any rounding remainder is assigned to the RentPot creator (member #1).
+    /// @dev The tenant pulls their recorded refund entitlement once. Refund division
+    /// floors per non-creator tenant; any rounding remainder goes to the creator (member #1).
     function claimRefund() external nonReentrant {}
 }

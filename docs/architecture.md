@@ -552,4 +552,107 @@ device and network.
 
 ## 14. Overrides
 
-(none yet. Add dated entries here.)
+### 9 December 2026 — Final contract interfaces and settlement rules
+
+This entry overrides earlier ambiguity in sections 3.4–3.6.
+
+#### RentPot interface
+
+```solidity
+join(bytes32 code) external;
+claimLandlord(bytes32 code) external;
+contribute(uint256 amount) external;
+withdraw(uint256 amount) external;
+release(uint256 cycle) external;
+markFailed(uint256 cycle) external;
+claimRefund(uint256 cycle) external;
+
+cycleInfo(uint256 cycle) external view returns (
+    uint256 dueDate, uint256 total, uint256 fundedAt, CycleStatus status
+);
+memberStatus(address account) external view returns (
+    bool joined, uint256 share, uint256 currentContribution, uint256 cycleIndex
+);
+currentCycle() external view returns (uint256 cycle);
+nextActionFor(address account) external view returns (NextAction action);
+```
+
+`NextAction` is a stable UI enum with these values: `None = 0`, `JoinPot = 1`,
+`ClaimLandlord = 2`, `Contribute = 3`, `Withdraw = 4`, `TriggerRelease = 5`,
+`ClaimRefund = 6`, and `Wait = 7`.
+
+RentPot events and arguments:
+
+- `MemberJoined(address indexed member, uint256 memberIndex)`
+- `LandlordClaimed(address indexed landlord)`
+- `PotActivated(uint256 memberCount, address indexed landlord)`
+- `Contributed(uint256 indexed cycle, address indexed member, uint256 amount, uint256 cycleTotal)`
+- `Withdrawn(uint256 indexed cycle, address indexed member, uint256 amount, uint256 cycleTotal)`
+- `RentReleased(uint256 indexed receiptId, uint256 indexed cycle, address indexed landlord, uint256 amount, uint256 fundedAt, bool late)`
+- `CycleFailed(uint256 indexed cycle, uint256 cycleTotal)`
+- `Refunded(uint256 indexed cycle, address indexed member, uint256 amount)`
+- `PotCompleted()`
+
+Contributions are rejected with `CycleExpired` when `block.timestamp > dueDate + refundAfter`;
+contribution exactly at that timestamp is allowed. `cycleRefundedTotal[k]` tracks total pull
+refunds claimed for cycle `k`. The accounting invariant is: the token balance held by the pot
+equals the sum of `cycleTotal[k] - cycleRefundedTotal[k]` across all non-Released cycles;
+Released cycles are excluded because their rent was paid to the landlord.
+
+#### DepositEscrow interface and storage
+
+```solidity
+constructor(address rentPot_);
+deposit() external;
+proposeDeduction(uint256 amount, bytes32 reasonHash) external;
+claimFullRefund() external;
+dispute() external;
+finalize() external;
+resolve(uint256 amountToLandlord) external;
+claimTimeoutRefund() external;
+claimRefund() external;
+```
+
+The constructor stores the immutable `RentPot` address and reads the token and lease end
+from it. `leaseEnd = firstDue + cycles * period`. It does not cache the landlord; operations
+that need the landlord read `rentPot.landlord()`. The tenant list is read from the Pot's member
+getters. Escrow storage is: immutable `rentPot`, `token`, and `leaseEnd`; `Status` (`Held`,
+`Proposed`, `Disputed`, `Settled`); proposed amount/time and reason hash; disputed time;
+settled amount to landlord and total refund entitlement; total deposited; and per-tenant
+deposit amount, refund entitlement, and refund-claimed flag. The status transitions one-way
+to `Settled`, at most once.
+
+`deposit()` accepts exactly the caller's share and has no amount argument. Equal shares use
+`depositAmount / memberTarget`; the creator (member #1) receives the division remainder.
+Deposits are accepted through `leaseEnd`. A deduction proposal is allowed only when every
+tenant has deposited their exact share by `leaseEnd`. If any share is missing at `leaseEnd`,
+no deduction may be proposed; after `leaseEnd + claimWindow`, a tenant can trigger full-refund
+settlement, and each depositor is entitled to exactly their deposited amount.
+
+When all shares are deposited, the landlord may propose a deduction after `leaseEnd` through
+`leaseEnd + claimWindow`. If no proposal is made in that window, a tenant may trigger
+full-refund settlement. Tenants may dispute through `proposedAt + disputeWindow`; if no
+dispute is made by then, `finalize()` settles. `resolve()` is allowed only when
+`now < disputedAt + mediatorTimeout`; timeout refund is allowed when
+`now >= disputedAt + mediatorTimeout`.
+
+`finalize()`, `resolve()`, and `claimTimeoutRefund()` settle once, make one landlord payment
+(zero for timeout refund), set `Settled`, and record per-tenant refund entitlements. Tenants
+then pull their own refunds with `claimRefund()`, once each. In deduction/mediator settlements,
+each non-creator tenant's refund is floored proportionally to their deposit; any rounding
+remainder is assigned to the creator. No function loops to pay tenants.
+
+- `claimFullRefund()` — a tenant settles to full refunds when no deduction was proposed in time, or when deposits were incomplete at lease end.
+- `claimTimeoutRefund()` — anyone settles the disputed escrow to full tenant refunds once the mediator timeout is reached.
+- `claimRefund()` — a tenant pulls their recorded refund entitlement once.
+
+DepositEscrow events and arguments:
+
+- `DepositMade(address indexed tenant, uint256 amount)`
+- `DeductionProposed(address indexed landlord, uint256 amount, bytes32 reasonHash, uint256 proposedAt)`
+- `Disputed(address indexed tenant, uint256 disputedAt)`
+- `Finalized(uint256 amountToLandlord, uint256 totalRefundEntitlement)`
+- `Resolved(address indexed mediator, uint256 amountToLandlord, uint256 totalRefundEntitlement)`
+- `TimeoutRefunded(uint256 totalRefundEntitlement)`
+- `FullRefundSettled(address indexed triggeredBy, uint256 totalRefundEntitlement)`
+- `RefundClaimed(address indexed tenant, uint256 amount)`
