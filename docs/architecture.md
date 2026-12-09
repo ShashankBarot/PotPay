@@ -646,6 +646,11 @@ reverts with `NotMember` for non-members. Rent contributions and `memberStatus` 
 view; DepositEscrow's deposit flow uses `rentPot.shareOf(account, depositAmount)` as its share
 source. This guarantees the shares sum to the requested total for any total and member count.
 
+### 9 December 2026 — Refund ledger stores amounts
+
+`refunded[cycle][member]` is a `uint256` cumulative amount ledger, not a boolean. A refund
+claim adds the paid amount to it; `cycleRefundedTotal[cycle]` remains the per-cycle aggregate.
+
 #### DepositEscrow interface and storage
 
 ```solidity

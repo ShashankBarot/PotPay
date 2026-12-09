@@ -631,6 +631,11 @@ contract RentPotShareTest {
         require(!joined && share == 0 && cycleIndex == 0, "non-member status");
     }
 
+    function testRefundedLedgerIsAmountBased() public {
+        RentPot pot = new RentPot(CREATOR, _params(2));
+        require(pot.refunded(0, address(0xB01)) == 0, "refund amount starts at zero");
+    }
+
     function _params(uint256 target) private view returns (RentPot.RentParams memory params) {
         params.token = address(0xF00D);
         params.rentAmount = 101;

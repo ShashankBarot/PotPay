@@ -68,7 +68,7 @@ contract RentPot is ReentrancyGuard {
     mapping(uint256 cycle => uint256 amount) public cycleTotal;
     /// @dev Cumulative pull refunds claimed for cycle k; fully refunded when equal to cycleTotal[k].
     mapping(uint256 cycle => uint256 amount) public cycleRefundedTotal;
-    mapping(uint256 cycle => mapping(address member => bool claimed)) public refunded;
+    mapping(uint256 cycle => mapping(address member => uint256 amount)) public refunded;
     mapping(uint256 cycle => CycleStatus status) public cycleStatus;
     mapping(uint256 cycle => uint256 timestamp) public fundedAt;
 
