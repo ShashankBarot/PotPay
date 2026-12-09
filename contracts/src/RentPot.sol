@@ -111,6 +111,7 @@ contract RentPot is ReentrancyGuard {
     error CycleAlreadySettled();
     error RefundNotReady();
     error CycleNotFailed();
+    error NothingToRefund();
     error RefundAlreadyClaimed();
     error CycleExpired();
 
@@ -291,7 +292,19 @@ contract RentPot is ReentrancyGuard {
         emit CycleFailed(cycle, cycleTotal[cycle]);
         if (completed) emit PotCompleted();
     }
-    function claimRefund(uint256 cycle) external nonReentrant {}
+    function claimRefund(uint256 cycle) external nonReentrant {
+        if (cycle >= cycles) revert InvalidCycle();
+        if (cycleStatus[cycle] != CycleStatus.Failed) revert CycleNotFailed();
+
+        uint256 amount = contributed[cycle][msg.sender];
+        if (amount == 0) revert NothingToRefund();
+
+        contributed[cycle][msg.sender] = 0;
+        refunded[cycle][msg.sender] += amount;
+        cycleRefundedTotal[cycle] += amount;
+        token.safeTransfer(msg.sender, amount);
+        emit Refunded(cycle, msg.sender, amount);
+    }
 
     function cycleInfo(uint256 cycle)
         external

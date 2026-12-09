@@ -728,3 +728,11 @@ Failed and advances `settledCycles` before emitting `CycleFailed`; when this is
 the final cycle it also sets the pot to Completed and emits `PotCompleted`.
 At the exact refund deadline the call still reverts. A fully funded cycle cannot
 be marked failed, and cycles must settle in order.
+
+### 9 December 2026 — Pull refunds for failed cycles
+
+`claimRefund(k)` is permissionless per caller's own ledger: the caller must have
+a nonzero contribution in a Failed cycle. It clears that contribution and
+increments `refunded[k][caller]` and `cycleRefundedTotal[k]` before the
+SafeERC20 transfer, then emits `Refunded`. A second claim and a non-contributor
+revert with `NothingToRefund`; refunds remain available after pot completion.

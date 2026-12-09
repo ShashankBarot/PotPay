@@ -27,6 +27,24 @@ contract RentPotTestToken is ERC20 {
     }
 }
 
+contract ReentrantRefundToken is ERC20 {
+    address public callbackTarget;
+    bool public callbackBlocked;
+
+    constructor() ERC20("Reentrant Test Token", "rTEST") {}
+
+    function mint(address to, uint256 amount) external { _mint(to, amount); }
+    function setCallbackTarget(address target) external { callbackTarget = target; }
+
+    function transfer(address to, uint256 amount) public override returns (bool) {
+        bool success = super.transfer(to, amount);
+        if (callbackTarget != address(0)) {
+            try RentPot(callbackTarget).claimRefund(0) { } catch { callbackBlocked = true; }
+        }
+        return success;
+    }
+}
+
 contract RentPotJoinTest {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
@@ -46,6 +64,7 @@ contract RentPotJoinTest {
     event Withdrawn(uint256 indexed cycle, address indexed member, uint256 amount, uint256 cycleTotal);
     event RentReleased(uint256 indexed receiptId, uint256 indexed cycle, address indexed landlord, uint256 amount, uint256 fundedAt, bool late);
     event CycleFailed(uint256 indexed cycle, uint256 cycleTotal);
+    event Refunded(uint256 indexed cycle, address indexed member, uint256 amount);
     event PotCompleted();
 
     RentPot private pot;
@@ -606,6 +625,64 @@ contract RentPotJoinTest {
         require(oneCyclePot.potStatus() == RentPot.PotStatus.Completed, "failed last cycle completes");
     }
 
+    function testClaimRefundPaysExactAmountAndUpdatesLedgers() public {
+        _activatePot();
+        _contribute(ROOMMATE_ONE, 137);
+        vm.warp(pot.firstDue() + pot.refundAfter() + 1);
+        pot.markFailed(0);
+        uint256 balanceBefore = token.balanceOf(ROOMMATE_ONE);
+        vm.expectEmit(true, true, false, true, address(pot));
+        emit Refunded(0, ROOMMATE_ONE, 137);
+        vm.prank(ROOMMATE_ONE);
+        pot.claimRefund(0);
+        require(token.balanceOf(ROOMMATE_ONE) == balanceBefore + 137, "exact amount paid");
+        require(pot.contributed(0, ROOMMATE_ONE) == 0, "contribution cleared");
+        require(pot.refunded(0, ROOMMATE_ONE) == 137, "member refund ledger");
+        require(pot.cycleRefundedTotal(0) == 137, "cycle refund ledger");
+    }
+
+    function testClaimRefundRejectsDoubleClaim() public {
+        _activatePot();
+        _contribute(ROOMMATE_ONE, 1);
+        vm.warp(pot.firstDue() + pot.refundAfter() + 1);
+        pot.markFailed(0);
+        vm.prank(ROOMMATE_ONE);
+        pot.claimRefund(0);
+        vm.expectRevert(RentPot.NothingToRefund.selector);
+        vm.prank(ROOMMATE_ONE);
+        pot.claimRefund(0);
+    }
+
+    function testClaimRefundRejectsNonContributor() public {
+        _activatePot();
+        vm.warp(pot.firstDue() + pot.refundAfter() + 1);
+        pot.markFailed(0);
+        vm.expectRevert(RentPot.NothingToRefund.selector);
+        vm.prank(ROOMMATE_ONE);
+        pot.claimRefund(0);
+    }
+
+    function testClaimRefundRejectsNonFailedCycle() public {
+        _activatePot();
+        vm.expectRevert(RentPot.CycleNotFailed.selector);
+        vm.prank(ROOMMATE_ONE);
+        pot.claimRefund(0);
+    }
+
+    function testClaimRefundWorksAfterPotCompleted() public {
+        RentPot.RentParams memory params = _paramsForCycles(1);
+        RentPot oneCyclePot = new RentPot(CREATOR, params);
+        _activatePotFor(oneCyclePot);
+        _contributeTo(oneCyclePot, ROOMMATE_ONE, 73);
+        vm.warp(oneCyclePot.firstDue() + oneCyclePot.refundAfter() + 1);
+        oneCyclePot.markFailed(0);
+        require(oneCyclePot.potStatus() == RentPot.PotStatus.Completed, "completed before claim");
+        uint256 beforeBalance = token.balanceOf(ROOMMATE_ONE);
+        vm.prank(ROOMMATE_ONE);
+        oneCyclePot.claimRefund(0);
+        require(token.balanceOf(ROOMMATE_ONE) == beforeBalance + 73, "refund after completion");
+    }
+
     function _activatePot() private {
         _activatePotFor(pot);
     }
@@ -823,6 +900,54 @@ contract RentPotConstructorValidationTest {
         params.claimWindow = 30 days;
         params.disputeWindow = 7 days;
         params.mediatorTimeout = 14 days;
+    }
+}
+
+contract RentPotRefundReentrancyTest {
+    Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+    address private constant CREATOR = address(0xA11CE);
+    address private constant MEMBER = address(0xB0B);
+    address private constant LANDLORD = address(0xD00D);
+    bytes32 private constant JOIN_CODE = bytes32(uint256(0x1234));
+    bytes32 private constant LANDLORD_CODE = bytes32(uint256(0x5678));
+
+    function testReentrantTokenCannotReenterClaimRefund() public {
+        vm.warp(1_800_000_000);
+        ReentrantRefundToken token = new ReentrantRefundToken();
+        RentPot.RentParams memory params;
+        params.token = address(token);
+        params.rentAmount = 100;
+        params.cycles = 1;
+        params.period = 120;
+        params.firstDue = block.timestamp + 120;
+        params.grace = 30;
+        params.cancelWindow = 30;
+        params.refundAfter = 60;
+        params.memberTarget = 2;
+        params.joinCodeHash = keccak256(abi.encodePacked(JOIN_CODE));
+        params.landlordCodeHash = keccak256(abi.encodePacked(LANDLORD_CODE));
+        params.mediator = address(0xCAFE);
+        params.claimWindow = 1;
+        params.disputeWindow = 1;
+        params.mediatorTimeout = 1;
+        RentPot pot = new RentPot(CREATOR, params);
+        vm.prank(MEMBER);
+        pot.join(JOIN_CODE);
+        vm.prank(LANDLORD);
+        pot.claimLandlord(LANDLORD_CODE);
+        token.mint(MEMBER, 25);
+        vm.prank(MEMBER);
+        token.approve(address(pot), 25);
+        vm.prank(MEMBER);
+        pot.contribute(25);
+        vm.warp(params.firstDue + params.refundAfter + 1);
+        pot.markFailed(0);
+        token.setCallbackTarget(address(pot));
+        vm.prank(MEMBER);
+        pot.claimRefund(0);
+        require(token.callbackBlocked(), "reentrant claim rejected");
+        require(pot.refunded(0, MEMBER) == 25, "only one refund recorded");
+        require(token.balanceOf(MEMBER) == 25, "only one refund paid");
     }
 }
 
