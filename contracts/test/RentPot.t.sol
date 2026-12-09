@@ -683,6 +683,37 @@ contract RentPotJoinTest {
         require(token.balanceOf(ROOMMATE_ONE) == beforeBalance + 73, "refund after completion");
     }
 
+    function testContributeAndWithdrawUseNextCycleAfterRelease() public {
+        _fundPot(pot);
+        vm.warp(pot.firstDue());
+        pot.release(0);
+        require(pot.currentCycle() == 1, "cursor advanced after release");
+
+        _contribute(ROOMMATE_ONE, 100);
+        require(pot.contributed(0, ROOMMATE_ONE) == pot.shareOf(ROOMMATE_ONE, pot.rentAmount()), "cycle zero settled ledger retained");
+        require(pot.contributed(1, ROOMMATE_ONE) == 100, "contribution assigned to next cycle");
+        vm.prank(ROOMMATE_ONE);
+        pot.withdraw(40);
+        require(pot.contributed(1, ROOMMATE_ONE) == 60, "withdrawal assigned to next cycle");
+        require(pot.cycleTotal(1) == 60, "next cycle total updated");
+    }
+
+    function testContributeAndWithdrawUseNextCycleAfterFailure() public {
+        _activatePot();
+        _contribute(ROOMMATE_ONE, 80);
+        vm.warp(pot.firstDue() + pot.refundAfter() + 1);
+        pot.markFailed(0);
+        require(pot.currentCycle() == 1, "cursor advanced after failure");
+
+        _contribute(ROOMMATE_ONE, 100);
+        require(pot.contributed(0, ROOMMATE_ONE) == 80, "failed cycle ledger retained");
+        require(pot.contributed(1, ROOMMATE_ONE) == 100, "contribution assigned to next cycle");
+        vm.prank(ROOMMATE_ONE);
+        pot.withdraw(40);
+        require(pot.contributed(1, ROOMMATE_ONE) == 60, "withdrawal assigned to next cycle");
+        require(pot.cycleTotal(1) == 60, "next cycle total updated");
+    }
+
     function _activatePot() private {
         _activatePotFor(pot);
     }

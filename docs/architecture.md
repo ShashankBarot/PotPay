@@ -748,3 +748,10 @@ a nonzero contribution in a Failed cycle. It clears that contribution and
 increments `refunded[k][caller]` and `cycleRefundedTotal[k]` before the
 SafeERC20 transfer, then emits `Refunded`. A second claim and a non-contributor
 revert with `NothingToRefund`; refunds remain available after pot completion.
+
+### 9 December 2026 — Sequential cycle cursor
+
+Both `release(k)` and `markFailed(k)` advance `settledCycles` exactly once after
+settling the current cycle. `contribute` and `withdraw` always use that cursor,
+so after either settlement they apply only to cycle `k + 1`; earlier cycle
+ledgers remain unchanged and later cycles cannot be prepaid.
