@@ -17,7 +17,7 @@ contract PotFactory {
         uint256 memberTarget;
         bytes32 joinCodeHash;
         bytes32 landlordCodeHash;
-        bytes32 landlordName;
+        bytes32 landlordNameHash;
         uint256 depositAmount;
         address mediator;
         uint256 claimWindow;

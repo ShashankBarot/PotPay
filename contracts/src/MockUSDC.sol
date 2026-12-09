@@ -6,7 +6,7 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 /// @notice Test-only USDC-like token with a rate-limited public faucet.
 contract MockUSDC is ERC20 {
     uint256 public constant FAUCET_AMOUNT = 1_000 * 10 ** 6;
-    uint256 public constant FAUCET_COOLDOWN = 1 days;
+    uint256 public constant FAUCET_COOLDOWN = 1 hours;
 
     mapping(address account => uint256 availableAt) public faucetAvailableAt;
 
