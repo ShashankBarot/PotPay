@@ -45,6 +45,7 @@ contract RentPotJoinTest {
     event Contributed(uint256 indexed cycle, address indexed member, uint256 amount, uint256 cycleTotal);
     event Withdrawn(uint256 indexed cycle, address indexed member, uint256 amount, uint256 cycleTotal);
     event RentReleased(uint256 indexed receiptId, uint256 indexed cycle, address indexed landlord, uint256 amount, uint256 fundedAt, bool late);
+    event CycleFailed(uint256 indexed cycle, uint256 cycleTotal);
     event PotCompleted();
 
     RentPot private pot;
@@ -549,6 +550,60 @@ contract RentPotJoinTest {
         oneCyclePot.release(0);
 
         require(oneCyclePot.potStatus() == RentPot.PotStatus.Completed, "pot completed");
+    }
+
+    function testMarkFailedRevertsOneSecondBeforeRefundDeadline() public {
+        _activatePot();
+        uint256 deadline = pot.firstDue() + pot.refundAfter();
+        vm.warp(deadline - 1);
+        vm.expectRevert(RentPot.RefundNotReady.selector);
+        pot.markFailed(0);
+    }
+
+    function testMarkFailedRevertsAtRefundDeadline() public {
+        _activatePot();
+        vm.warp(pot.firstDue() + pot.refundAfter());
+        vm.expectRevert(RentPot.RefundNotReady.selector);
+        pot.markFailed(0);
+    }
+
+    function testMarkFailedWorksOneSecondAfterRefundDeadline() public {
+        _activatePot();
+        uint256 deadline = pot.firstDue() + pot.refundAfter();
+        vm.warp(deadline + 1);
+        vm.expectEmit(true, false, false, true, address(pot));
+        emit CycleFailed(0, 0);
+        pot.markFailed(0);
+        require(pot.cycleStatus(0) == RentPot.CycleStatus.Failed, "failed status");
+        require(pot.settledCycles() == 1, "cursor advanced");
+    }
+
+    function testMarkFailedRejectsFullyFundedCycle() public {
+        _fundPot(pot);
+        vm.warp(pot.firstDue() + pot.refundAfter() + 1);
+        vm.expectRevert(RentPot.CycleFullyFunded.selector);
+        pot.markFailed(0);
+    }
+
+    function testMarkFailedRejectsLaterCycleFirst() public {
+        vm.expectRevert(RentPot.WrongCycle.selector);
+        pot.markFailed(1);
+    }
+
+    function testMarkFailedRejectsDoubleCall() public {
+        vm.warp(pot.firstDue() + pot.refundAfter() + 1);
+        pot.markFailed(0);
+        vm.expectRevert(RentPot.CycleAlreadySettled.selector);
+        pot.markFailed(0);
+    }
+
+    function testPotCompletesAfterFailedLastCycle() public {
+        RentPot.RentParams memory params = _paramsForCycles(1);
+        RentPot oneCyclePot = new RentPot(CREATOR, params);
+        _activatePotFor(oneCyclePot);
+        vm.warp(oneCyclePot.firstDue() + oneCyclePot.refundAfter() + 1);
+        oneCyclePot.markFailed(0);
+        require(oneCyclePot.potStatus() == RentPot.PotStatus.Completed, "failed last cycle completes");
     }
 
     function _activatePot() private {

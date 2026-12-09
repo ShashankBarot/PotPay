@@ -719,3 +719,12 @@ receipt ID (first receipt is 1), and marks the pot Completed after its last cycl
 SafeERC20 landlord transfer. The late flag is true only when `fundedAt > dueDate + grace`;
 funding exactly at the grace cutoff is not late. `RentReleased` is emitted after the payment,
 followed by `PotCompleted` for the final cycle.
+
+### 9 December 2026 — Failed-cycle settlement
+
+`markFailed(k)` accepts only the earliest unsettled Open cycle, strictly after
+`dueDate + refundAfter`, when `cycleTotal[k] < rentAmount`. It marks the cycle
+Failed and advances `settledCycles` before emitting `CycleFailed`; when this is
+the final cycle it also sets the pot to Completed and emits `PotCompleted`.
+At the exact refund deadline the call still reverts. A fully funded cycle cannot
+be marked failed, and cycles must settle in order.

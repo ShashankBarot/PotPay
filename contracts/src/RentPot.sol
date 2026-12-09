@@ -107,6 +107,7 @@ contract RentPot is ReentrancyGuard {
     error WithdrawalWindowClosed();
     error CycleNotDue();
     error CycleNotFunded();
+    error CycleFullyFunded();
     error CycleAlreadySettled();
     error RefundNotReady();
     error CycleNotFailed();
@@ -273,7 +274,23 @@ contract RentPot is ReentrancyGuard {
         emit RentReleased(receiptId, cycle, landlord, rentAmount, fundedTimestamp, late);
         if (completed) emit PotCompleted();
     }
-    function markFailed(uint256 cycle) external {}
+    function markFailed(uint256 cycle) external {
+        if (cycle >= cycles) revert InvalidCycle();
+        if (cycleStatus[cycle] != CycleStatus.Open) revert CycleAlreadySettled();
+        if (cycle != settledCycles) revert WrongCycle();
+
+        uint256 dueDate = firstDue + cycle * period;
+        if (block.timestamp <= dueDate + refundAfter) revert RefundNotReady();
+        if (cycleTotal[cycle] >= rentAmount) revert CycleFullyFunded();
+
+        cycleStatus[cycle] = CycleStatus.Failed;
+        settledCycles += 1;
+        bool completed = settledCycles == cycles;
+        if (completed) potStatus = PotStatus.Completed;
+
+        emit CycleFailed(cycle, cycleTotal[cycle]);
+        if (completed) emit PotCompleted();
+    }
     function claimRefund(uint256 cycle) external nonReentrant {}
 
     function cycleInfo(uint256 cycle)
