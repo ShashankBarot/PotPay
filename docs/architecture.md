@@ -587,6 +587,12 @@ The constructor initializes the configuration and automatically registers `creat
 until the target is full; a member cannot claim another slot. The landlord code is claimable
 once, and the landlord must not equal any member.
 
+Constructor validation uses custom errors and requires: nonzero creator and token;
+`memberTarget >= 2`; nonzero `joinCodeHash` and `landlordCodeHash`; `rentAmount > 0`;
+`cycles >= 1`; `period > 0`; `firstDue > block.timestamp`; `refundAfter > grace`; and
+`cancelWindow < period`. The live-demo timer values (`period = 120`, `grace = 30`,
+`cancelWindow = 30`, `refundAfter = 60`) satisfy these timer constraints.
+
 ```solidity
 join(bytes32 code) external;
 claimLandlord(bytes32 code) external;

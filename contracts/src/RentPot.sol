@@ -70,7 +70,17 @@ contract RentPot is ReentrancyGuard {
     mapping(uint256 cycle => CycleStatus status) public cycleStatus;
     mapping(uint256 cycle => uint256 timestamp) public fundedAt;
 
-    error InvalidConfiguration();
+    error InvalidCreator();
+    error InvalidToken();
+    error InvalidMemberTarget();
+    error MissingJoinCodeHash();
+    error MissingLandlordCodeHash();
+    error InvalidRentAmount();
+    error InvalidCycleCount();
+    error InvalidPeriod();
+    error InvalidFirstDue();
+    error InvalidRefundGrace();
+    error InvalidCancelWindow();
     error Unauthorized();
     error InvalidInviteCode();
     error InviteAlreadyUsed();
@@ -106,10 +116,17 @@ contract RentPot is ReentrancyGuard {
     event PotCompleted();
 
     constructor(address creator, RentParams memory params) {
-        if (
-            creator == address(0) || params.token == address(0) || params.rentAmount == 0
-                || params.cycles == 0 || params.period == 0 || params.memberTarget == 0
-        ) revert InvalidConfiguration();
+        if (creator == address(0)) revert InvalidCreator();
+        if (params.token == address(0)) revert InvalidToken();
+        if (params.memberTarget < 2) revert InvalidMemberTarget();
+        if (params.joinCodeHash == bytes32(0)) revert MissingJoinCodeHash();
+        if (params.landlordCodeHash == bytes32(0)) revert MissingLandlordCodeHash();
+        if (params.rentAmount == 0) revert InvalidRentAmount();
+        if (params.cycles < 1) revert InvalidCycleCount();
+        if (params.period == 0) revert InvalidPeriod();
+        if (params.firstDue <= block.timestamp) revert InvalidFirstDue();
+        if (params.refundAfter <= params.grace) revert InvalidRefundGrace();
+        if (params.cancelWindow >= params.period) revert InvalidCancelWindow();
 
         token = IERC20(params.token);
         rentAmount = params.rentAmount;

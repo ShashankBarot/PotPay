@@ -150,3 +150,106 @@ contract RentPotJoinTest {
         require(pot.landlord() == LANDLORD, "landlord address");
     }
 }
+
+contract RentPotConstructorValidationTest {
+    Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+    address private constant CREATOR = address(0xA11CE);
+    bytes32 private constant CODE_HASH = keccak256("test invite code");
+
+    function setUp() public {
+        vm.warp(1_800_000_000);
+    }
+
+    function testConstructorRejectsMemberTargetBelowTwo() public {
+        RentPot.RentParams memory params = _validParams();
+        params.memberTarget = 1;
+        vm.expectRevert(RentPot.InvalidMemberTarget.selector);
+        new RentPot(CREATOR, params);
+    }
+
+    function testConstructorRejectsZeroToken() public {
+        RentPot.RentParams memory params = _validParams();
+        params.token = address(0);
+        vm.expectRevert(RentPot.InvalidToken.selector);
+        new RentPot(CREATOR, params);
+    }
+
+    function testConstructorRejectsZeroJoinCodeHash() public {
+        RentPot.RentParams memory params = _validParams();
+        params.joinCodeHash = bytes32(0);
+        vm.expectRevert(RentPot.MissingJoinCodeHash.selector);
+        new RentPot(CREATOR, params);
+    }
+
+    function testConstructorRejectsZeroLandlordCodeHash() public {
+        RentPot.RentParams memory params = _validParams();
+        params.landlordCodeHash = bytes32(0);
+        vm.expectRevert(RentPot.MissingLandlordCodeHash.selector);
+        new RentPot(CREATOR, params);
+    }
+
+    function testConstructorRejectsZeroRentAmount() public {
+        RentPot.RentParams memory params = _validParams();
+        params.rentAmount = 0;
+        vm.expectRevert(RentPot.InvalidRentAmount.selector);
+        new RentPot(CREATOR, params);
+    }
+
+    function testConstructorRejectsZeroCycles() public {
+        RentPot.RentParams memory params = _validParams();
+        params.cycles = 0;
+        vm.expectRevert(RentPot.InvalidCycleCount.selector);
+        new RentPot(CREATOR, params);
+    }
+
+    function testConstructorRejectsZeroPeriod() public {
+        RentPot.RentParams memory params = _validParams();
+        params.period = 0;
+        vm.expectRevert(RentPot.InvalidPeriod.selector);
+        new RentPot(CREATOR, params);
+    }
+
+    function testConstructorRejectsFirstDueAtCurrentTimestamp() public {
+        RentPot.RentParams memory params = _validParams();
+        params.firstDue = block.timestamp;
+        vm.expectRevert(RentPot.InvalidFirstDue.selector);
+        new RentPot(CREATOR, params);
+    }
+
+    function testConstructorRequiresRefundAfterGreaterThanGrace() public {
+        RentPot.RentParams memory params = _validParams();
+        params.refundAfter = params.grace;
+        vm.expectRevert(RentPot.InvalidRefundGrace.selector);
+        new RentPot(CREATOR, params);
+    }
+
+    function testConstructorRequiresCancelWindowLessThanPeriod() public {
+        RentPot.RentParams memory params = _validParams();
+        params.cancelWindow = params.period;
+        vm.expectRevert(RentPot.InvalidCancelWindow.selector);
+        new RentPot(CREATOR, params);
+    }
+
+    function testDemoTimerConfigurationPassesValidation() public {
+        RentPot.RentParams memory params = _validParams();
+        params.period = 120;
+        params.grace = 30;
+        params.cancelWindow = 30;
+        params.refundAfter = 60;
+        new RentPot(CREATOR, params);
+    }
+
+    function _validParams() private view returns (RentPot.RentParams memory params) {
+        params.token = address(0xF00D);
+        params.rentAmount = 10_000_000;
+        params.cycles = 3;
+        params.period = 30 days;
+        params.firstDue = block.timestamp + 7 days;
+        params.grace = 1 days;
+        params.cancelWindow = 1 days;
+        params.refundAfter = 7 days;
+        params.memberTarget = 2;
+        params.joinCodeHash = CODE_HASH;
+        params.landlordCodeHash = CODE_HASH;
+    }
+}
