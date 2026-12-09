@@ -591,6 +591,14 @@ Factory note: when implemented, `PotFactory.createRentPot` must pass its caller 
 constructor's `creator` argument (equivalent to `new RentPot(msg.sender, params)`). RentPot
 must use this explicit argument for creator membership and must not infer the creator itself.
 
+### 9 December 2026 — Factory deployment and discovery
+
+`PotFactory` receives one allowed token address in its constructor. Creation accepts
+`RentPot.RentParams` and reverts if `params.token` differs from that address; it deploys
+`RentPot(msg.sender, params)` and then `DepositEscrow(pot)`. It emits `PotCreated`, records
+the pot in `potsOf(creator)` and `allPots()`, and does not use a RentPot registration
+callback. User pot discovery is by scanning `allPots()` and checking `isMember` or `landlord`.
+
 Constructor validation uses custom errors and requires: nonzero creator and token;
 `memberTarget >= 2`; nonzero `joinCodeHash` and `landlordCodeHash`; `rentAmount > 0`;
 `cycles >= 1`; `period > 0`; `firstDue > block.timestamp`; `refundAfter > grace`; and
