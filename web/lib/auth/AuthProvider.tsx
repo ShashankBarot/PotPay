@@ -7,20 +7,18 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { getExplorerTxUrl } from "@/lib/chains";
-import { NETWORK_FEE_INR } from "@/lib/rate";
+import { bytesToHex } from "viem";
 import type {
   AuthContextValue,
   AuthUser,
-  SendTxRequest,
-  SendTxResult,
+  TxCall,
   UserRole,
 } from "./types";
 
 const STORAGE_KEY = "potpay.mock.auth.v1";
 const AUTH_EVENT = "potpay-auth-change";
 
-interface DemoPersona {
+export interface DemoPersona {
   user: AuthUser;
   address: `0x${string}`;
 }
@@ -35,6 +33,26 @@ export const DEMO_PERSONAS: DemoPersona[] = [
       emailVerified: true,
     },
     address: "0xA1048F29C01E4B9031A6D5E2B790C41288C2410A",
+  },
+  {
+    user: {
+      id: "meera",
+      name: "Meera Krishnan",
+      email: "meera@potpay.example",
+      role: "roommate",
+      emailVerified: true,
+    },
+    address: "0xC3091B82A4410E229B7144D0182E91C504A17B20",
+  },
+  {
+    user: {
+      id: "kabir",
+      name: "Kabir Sen",
+      email: "kabir@potpay.example",
+      role: "roommate",
+      emailVerified: true,
+    },
+    address: "0xE7124A09F3301C827D44B1095E20F813C4091D88",
   },
   {
     user: {
@@ -55,6 +73,16 @@ export const DEMO_PERSONAS: DemoPersona[] = [
       emailVerified: true,
     },
     address: "0xD4097C18A3229E0154B2C887E3104F6291A07D22",
+  },
+  {
+    user: {
+      id: "mediator",
+      name: "Demo Mediator",
+      email: "mediator@potpay.example",
+      role: "mediator",
+      emailVerified: true,
+    },
+    address: "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
   },
 ];
 
@@ -134,12 +162,16 @@ function titleFromEmail(email: string): string {
     .join(" ");
 }
 
-function makeMockTxRef(): string {
-  const stamp = Date.now().toString(16).padStart(12, "0");
-  const rand = Math.floor(Math.random() * 0xffffffff)
-    .toString(16)
-    .padStart(8, "0");
-  return `0x${stamp}${rand}`;
+function makeMockTxHash(): `0x${string}` {
+  const bytes = new Uint8Array(32);
+  if (typeof globalThis.crypto !== "undefined" && globalThis.crypto.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 32; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return bytesToHex(bytes);
 }
 
 export const AuthContext = createContext<AuthContextValue | null>(null);
@@ -160,7 +192,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       setIsLoading(true);
-      await new Promise((resolve) => setTimeout(resolve, 350));
+      await new Promise((resolve) => setTimeout(resolve, 250));
 
       const matched = DEMO_PERSONAS.find(
         (persona) => persona.user.email.toLowerCase() === normalized
@@ -190,20 +222,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     writeStoredSession(null);
   }, []);
 
-  const sendTx = useCallback(
-    async (request: SendTxRequest): Promise<SendTxResult> => {
-      void request;
-      await new Promise((resolve) => setTimeout(resolve, 550));
-      const txRef = makeMockTxRef();
-      return {
-        txRef,
-        explorerUrl: getExplorerTxUrl(txRef),
-        networkFeeInr: NETWORK_FEE_INR,
-        confirmedAt: new Date().toISOString(),
-      };
-    },
-    []
-  );
+  const sendTx = useCallback(async (calls: TxCall[]): Promise<`0x${string}`> => {
+    if (calls.length === 0) {
+      throw new Error("No transaction calls provided.");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    return makeMockTxHash();
+  }, []);
 
   const value = useMemo<AuthContextValue>(
     () => ({

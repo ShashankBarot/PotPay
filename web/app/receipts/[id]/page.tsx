@@ -8,10 +8,12 @@ import {
   Printer,
   ShieldCheck,
 } from "lucide-react";
+import { formatChainDate, formatChainDateTime } from "@/lib/chainTime";
+import { getDeploymentConfig } from "@/lib/deployments";
 import { usePotStore } from "@/lib/pot-store";
 import {
-  formatInr,
-  formatUsdc,
+  formatInrFromUsdcBase,
+  formatUsdcBase,
   INR_PER_USDC,
   NETWORK_FEE_TEXT,
 } from "@/lib/rate";
@@ -44,6 +46,8 @@ export default function ReceiptPage({
     );
   }
 
+  const deployment = getDeploymentConfig(receipt.chainKey);
+
   return (
     <section className="py-6 flex flex-col gap-6">
       <div className="flex items-center justify-between gap-3 no-print">
@@ -52,7 +56,7 @@ export default function ReceiptPage({
           <span>Back to pot</span>
         </Link>
         <span className="num text-xs text-[var(--color-muted)]">
-          {receipt.receiptNumber}
+          Receipt #{String(receipt.receiptId)}
         </span>
       </div>
 
@@ -62,7 +66,8 @@ export default function ReceiptPage({
             <div>
               <h1 className="page-title">Rent receipt</h1>
               <p className="num text-xs text-[var(--color-muted)] mt-1">
-                {receipt.receiptNumber}
+                RentReleased #{String(receipt.receiptId)} (Cycle{" "}
+                {receipt.cycle + 1} of {receipt.totalCycles})
               </p>
             </div>
             <span
@@ -78,12 +83,12 @@ export default function ReceiptPage({
                 Total paid to landlord
               </span>
               <span className="num text-3xl font-semibold text-[var(--color-ink)]">
-                {formatInr(receipt.amountInr)}
+                {formatInrFromUsdcBase(receipt.amount)}
               </span>
             </div>
             <div className="text-right">
               <span className="num text-sm text-[var(--color-ink-2)] block">
-                {formatUsdc(receipt.amountUsdc)}
+                {formatUsdcBase(receipt.amount)}
               </span>
               <span className="num text-xs text-[var(--color-muted)]">
                 ₹{INR_PER_USDC} per USDC
@@ -95,10 +100,12 @@ export default function ReceiptPage({
         <div className="sheet-fold px-6 py-5">
           <dl className="ruled text-sm">
             <div className="py-3 flex items-center justify-between gap-4">
-              <dt className="text-[var(--color-muted)]">Property</dt>
-              <dd className="font-medium text-right">
-                {receipt.potName} (Cycle {receipt.cycleNumber} of{" "}
-                {receipt.totalCycles})
+              <dt className="text-[var(--color-muted)]">Pot</dt>
+              <dd className="text-right">
+                <span className="font-medium block">{receipt.potName}</span>
+                <span className="num text-xs text-[var(--color-muted)]">
+                  {shortenAddress(receipt.potAddress)}
+                </span>
               </dd>
             </div>
 
@@ -106,7 +113,7 @@ export default function ReceiptPage({
               <dt className="text-[var(--color-muted)]">Payee (Landlord)</dt>
               <dd className="text-right">
                 <span className="inline-flex items-center gap-1.5 font-medium">
-                  <span>{receipt.landlordName}</span>
+                  <span>{receipt.landlordDisplayName}</span>
                   {receipt.landlordEmailVerified && (
                     <ShieldCheck
                       size={14}
@@ -116,25 +123,28 @@ export default function ReceiptPage({
                   )}
                 </span>
                 <span className="num text-xs text-[var(--color-muted)] block">
-                  {shortenAddress(receipt.landlordAddress)} (email verified)
+                  {shortenAddress(receipt.landlord)} (email verified)
                 </span>
               </dd>
             </div>
 
             <div className="py-3 flex items-center justify-between gap-4">
               <dt className="text-[var(--color-muted)]">Due date</dt>
-              <dd className="num">{receipt.dueDateLabel}</dd>
+              <dd className="num">{formatChainDate(receipt.dueDate)}</dd>
             </div>
 
             <div className="py-3 flex items-center justify-between gap-4">
-              <dt className="text-[var(--color-muted)]">Released on</dt>
-              <dd className="num">{receipt.releasedAtLabel}</dd>
+              <dt className="text-[var(--color-muted)]">Funded at (on-chain)</dt>
+              <dd className="num">{formatChainDateTime(receipt.fundedAt)}</dd>
             </div>
 
             <div className="py-3 flex items-center justify-between gap-4">
-              <dt className="text-[var(--color-muted)]">Network</dt>
+              <dt className="text-[var(--color-muted)]">Network &amp; block</dt>
               <dd className="text-right">
-                <span className="block">{receipt.chainName}</span>
+                <span className="block">
+                  {deployment.chainName} (block #{receipt.blockNumber}, from{" "}
+                  {deployment.deploymentBlock})
+                </span>
                 <span className="num text-xs text-[var(--color-green)]">
                   {NETWORK_FEE_TEXT}
                 </span>
@@ -150,7 +160,7 @@ export default function ReceiptPage({
                   rel="noreferrer"
                   className="inline-flex items-center gap-1 num text-xs underline"
                 >
-                  <span>{receipt.txRef}</span>
+                  <span>{shortenAddress(receipt.txHash)}</span>
                   <ExternalLink size={12} aria-hidden="true" />
                 </a>
               </dd>
@@ -165,12 +175,12 @@ export default function ReceiptPage({
           <div className="ruled text-sm">
             {receipt.payers.map((payer) => (
               <div
-                key={payer.name}
+                key={payer.address}
                 className="py-2.5 flex items-center justify-between gap-4"
               >
                 <span className="text-[var(--color-ink-2)]">{payer.name}</span>
                 <span className="num font-medium">
-                  {formatInr(payer.shareInr)}
+                  {formatInrFromUsdcBase(payer.shareUsdcBase)}
                 </span>
               </div>
             ))}
@@ -179,7 +189,7 @@ export default function ReceiptPage({
                 Total settled
               </span>
               <span className="num text-base font-medium text-[var(--color-ink)]">
-                {formatInr(receipt.amountInr)}
+                {formatInrFromUsdcBase(receipt.amount)}
               </span>
             </div>
           </div>

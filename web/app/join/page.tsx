@@ -3,51 +3,72 @@
 import React, { Suspense, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Loader2, ShieldCheck } from "lucide-react";
+import { ArrowLeft, Loader2, ShieldAlert, ShieldCheck } from "lucide-react";
+import { encodeFunctionData, parseAbi } from "viem";
 import { useAuth } from "@/lib/auth/useAuth";
+import { formatChainDate, useChainTime } from "@/lib/chainTime";
+import { verifyLandlordName } from "@/lib/invite";
 import { usePotStore } from "@/lib/pot-store";
+import { computeNextActionFor } from "@/lib/pots";
 import {
-  formatInr,
-  formatUsdc,
-  inrToUsdc,
+  formatInrFromUsdcBase,
+  formatUsdcBase,
   NETWORK_FEE_TEXT,
-  splitRentInr,
+  shareOfBaseUnits,
 } from "@/lib/rate";
+import { NEXT_ACTION_LABELS } from "@/lib/rent-params";
+
+const JOIN_ABI = parseAbi([
+  "function join(bytes32 code)",
+  "function claimLandlord(bytes32 code)",
+]);
 
 function JoinContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { user, signIn, sendTx } = useAuth();
+  const { user, address, signIn, sendTx } = useAuth();
   const { pots, joinPotByCode } = usePotStore();
+  const chainTime = useChainTime();
 
-  const initialCode = searchParams.get("code") || "RM-IND-402";
-  const initialRole =
-    searchParams.get("role") === "landlord" ? "landlord" : "roommate";
   const potParam = searchParams.get("pot");
+  const matchedPot = pots.find((p) => p.id === potParam) ?? pots[0];
+
+  const linkRole =
+    searchParams.get("role") === "landlord" ? "landlord" : "roommate";
+  const initialCode =
+    searchParams.get("code") ??
+    (linkRole === "landlord"
+      ? matchedPot.landlordSecret
+      : matchedPot.joinSecret);
+  const linkLandlordName =
+    searchParams.get("landlordName") ?? matchedPot.landlordDisplayName;
+  const linkLandlordSalt =
+    searchParams.get("landlordSalt") ?? matchedPot.landlordSalt;
 
   const [inviteCode, setInviteCode] = useState(initialCode);
-  const [role, setRole] = useState<"roommate" | "landlord">(initialRole);
   const [emailInput, setEmailInput] = useState(
-    initialRole === "landlord" ? "rao.landlord@potpay.example" : ""
+    linkRole === "landlord" ? "rao.landlord@potpay.example" : ""
   );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isJoining, setIsJoining] = useState(false);
 
-  const matchedPot =
-    pots.find((pot) =>
-      role === "landlord"
-        ? pot.landlordInviteCode.toUpperCase() ===
-          inviteCode.trim().toUpperCase()
-        : pot.roommateInviteCode.toUpperCase() ===
-          inviteCode.trim().toUpperCase()
-    ) ??
-    pots.find((pot) => pot.id === potParam) ??
-    pots[0];
+  const landlordHashMatches =
+    linkRole === "landlord"
+      ? verifyLandlordName(
+          linkLandlordName,
+          linkLandlordSalt as `0x${string}`,
+          matchedPot.params.landlordNameHash
+        )
+      : true;
 
-  const { baseShareInr } = splitRentInr(
-    matchedPot.rentInr,
-    matchedPot.memberTarget
+  const baseShare = shareOfBaseUnits(
+    matchedPot.params.rentAmount,
+    matchedPot.params.memberTarget,
+    2
   );
+  const nextActionHint = computeNextActionFor(matchedPot, address, chainTime);
+  const firstCycleDueDate =
+    matchedPot.cycles[0]?.dueDate ?? Number(matchedPot.params.firstDue);
 
   async function handleJoin(e: React.FormEvent) {
     e.preventDefault();
@@ -55,23 +76,57 @@ function JoinContent() {
     setIsJoining(true);
 
     try {
+      if (linkRole === "landlord" && !landlordHashMatches) {
+        throw new Error(
+          "Landlord name and salt in this link do not match the on-chain landlordNameHash."
+        );
+      }
+
       let actingUser = user;
-      if (!actingUser) {
+      let actingAddr = address;
+      if (!actingUser || !actingAddr) {
         if (!emailInput.trim() || !emailInput.includes("@")) {
           throw new Error("Sign in with your email first to accept the invite.");
         }
-        actingUser = await signIn(emailInput, role);
+        actingUser = await signIn(emailInput, linkRole);
+        actingAddr =
+          linkRole === "landlord"
+            ? "0xD4097C18A3229E0154B2C887E3104F6291A07D22"
+            : "0xB8213D44E9102F77C1B8A04511E67D9203F19A4C";
       }
 
-      await sendTx({
-        label:
-          role === "landlord"
-            ? `Claim landlord slot on ${matchedPot.name}`
-            : `Join ${matchedPot.name}`,
+      if (!/^0x[0-9a-fA-F]{64}$/.test(inviteCode.trim())) {
+        throw new Error("Invite code must be a valid 32-byte hex secret.");
+      }
+
+      const calldata = encodeFunctionData({
+        abi: JOIN_ABI,
+        functionName: linkRole === "landlord" ? "claimLandlord" : "join",
+        args: [inviteCode.trim() as `0x${string}`],
       });
 
-      const { pot } = joinPotByCode(inviteCode, role, actingUser);
-      router.push(`/pots/${pot.id}`);
+      await sendTx([
+        {
+          to: matchedPot.potAddress,
+          data: calldata,
+          label:
+            linkRole === "landlord"
+              ? `Claim landlord slot on ${matchedPot.name}`
+              : `Join ${matchedPot.name}`,
+        },
+      ]);
+
+      const { pot } = joinPotByCode({
+        potId: matchedPot.id,
+        code: inviteCode,
+        role: linkRole,
+        user: actingUser,
+        userAddress: actingAddr,
+        landlordName: linkRole === "landlord" ? linkLandlordName : undefined,
+        landlordSalt: linkRole === "landlord" ? linkLandlordSalt : undefined,
+      });
+
+      router.push(linkRole === "landlord" ? "/landlord" : `/pots/${pot.id}`);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : "Could not join this rent pot."
@@ -88,14 +143,19 @@ function JoinContent() {
           <ArrowLeft size={16} aria-hidden="true" />
           <span>Dashboard</span>
         </Link>
-        <span className="pill">
-          {role === "landlord" ? "Landlord invite" : "Roommate invite"}
-        </span>
+        <div className="flex items-center gap-1.5">
+          <span className="pill">
+            {linkRole === "landlord" ? "Landlord link" : "Roommate link"}
+          </span>
+          <span className="pill" title="Advisory UI hint from nextActionFor()">
+            Hint: {NEXT_ACTION_LABELS[nextActionHint]}
+          </span>
+        </div>
       </div>
 
       <div className="flex flex-col gap-2">
         <h1 className="page-title">
-          {role === "landlord"
+          {linkRole === "landlord"
             ? `Claim landlord slot for ${matchedPot.name}`
             : `Join ${matchedPot.name}`}
         </h1>
@@ -104,67 +164,67 @@ function JoinContent() {
         </p>
       </div>
 
-      <div className="grid grid-cols-2 gap-2" role="group" aria-label="Invite role">
-        <button
-          type="button"
-          onClick={() => {
-            setRole("roommate");
-            setInviteCode(matchedPot.roommateInviteCode);
-            setErrorMsg(null);
-          }}
-          className={
-            role === "roommate" ? "btn btn-primary btn-sm" : "btn btn-sm"
-          }
-          aria-pressed={role === "roommate"}
-        >
-          Roommate invite
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setRole("landlord");
-            setInviteCode(matchedPot.landlordInviteCode);
-            setErrorMsg(null);
-          }}
-          className={
-            role === "landlord" ? "btn btn-primary btn-sm" : "btn btn-sm"
-          }
-          aria-pressed={role === "landlord"}
-        >
-          Landlord invite
-        </button>
-      </div>
-
       <form onSubmit={handleJoin} className="entry flex flex-col">
         <div className="entry-head flex items-baseline justify-between gap-3">
           <div>
             <span className="text-xs opacity-80 block">
-              {role === "landlord" ? "Monthly rent payout" : "Your monthly share"}
+              {linkRole === "landlord"
+                ? "Monthly rent payout"
+                : "Your monthly share"}
             </span>
             <span className="num text-2xl font-semibold">
-              {role === "landlord"
-                ? formatInr(matchedPot.rentInr)
-                : formatInr(baseShareInr)}
+              {linkRole === "landlord"
+                ? formatInrFromUsdcBase(matchedPot.params.rentAmount)
+                : formatInrFromUsdcBase(baseShare)}
             </span>
           </div>
           <span className="num text-xs opacity-85">
-            {formatUsdc(
-              inrToUsdc(
-                role === "landlord" ? matchedPot.rentInr : baseShareInr
-              )
+            {formatUsdcBase(
+              linkRole === "landlord"
+                ? matchedPot.params.rentAmount
+                : baseShare
             )}
           </span>
         </div>
 
         <div className="p-5 flex flex-col gap-5">
+          {linkRole === "landlord" && (
+            <div
+              className={
+                landlordHashMatches
+                  ? "p-3 rounded-[var(--radius-pill)] bg-[var(--color-green-soft)] text-sm flex items-start gap-2.5 text-[var(--color-green)]"
+                  : "p-3 rounded-[var(--radius-pill)] bg-[var(--color-accent-soft)] text-sm flex items-start gap-2.5 text-[var(--color-error)]"
+              }
+            >
+              {landlordHashMatches ? (
+                <ShieldCheck
+                  size={16}
+                  className="shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+              ) : (
+                <ShieldAlert
+                  size={16}
+                  className="shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+              )}
+              <span>
+                {landlordHashMatches
+                  ? `Landlord name "${linkLandlordName}" + link salt verified against on-chain landlordNameHash.`
+                  : "Landlord name and salt in this invite link failed hash verification."}
+              </span>
+            </div>
+          )}
+
           <div className="ruled">
             <div className="py-3 flex items-center justify-between gap-4">
               <span className="text-sm text-[var(--color-muted)]">
                 Total pot rent
               </span>
               <span className="num text-sm font-medium">
-                {formatInr(matchedPot.rentInr)} ({matchedPot.memberTarget}{" "}
-                roommates)
+                {formatInrFromUsdcBase(matchedPot.params.rentAmount)} (
+                {String(matchedPot.params.memberTarget)} roommates)
               </span>
             </div>
             <div className="py-3 flex items-center justify-between gap-4">
@@ -172,7 +232,7 @@ function JoinContent() {
                 Landlord
               </span>
               <span className="inline-flex items-center gap-1.5 text-sm font-medium">
-                <span>{matchedPot.landlordName}</span>
+                <span>{linkLandlordName}</span>
                 {matchedPot.landlordEmailVerified && (
                   <ShieldCheck
                     size={15}
@@ -184,9 +244,11 @@ function JoinContent() {
             </div>
             <div className="py-3 flex items-center justify-between gap-4">
               <span className="text-sm text-[var(--color-muted)]">
-                Due date
+                First due date
               </span>
-              <span className="num text-sm">{matchedPot.dueDateLabel}</span>
+              <span className="num text-sm">
+                {formatChainDate(firstCycleDueDate)}
+              </span>
             </div>
             <div className="py-3 flex items-center justify-between gap-4">
               <span className="text-sm text-[var(--color-muted)]">
@@ -204,16 +266,17 @@ function JoinContent() {
             </h2>
             <ul className="ruled text-sm text-[var(--color-ink-2)]">
               <li className="py-2.5">
-                All-or-nothing release: {matchedPot.landlordName} receives rent
-                only when every share is funded and the due date arrives.
+                All-or-nothing release: {linkLandlordName} receives rent only
+                when every share is funded and the due date passes.
               </li>
               <li className="py-2.5">
-                Cancel window: {matchedPot.cancelWindowLabel}. You can withdraw
-                your own money before that deadline.
+                Cancel window: {String(matchedPot.params.cancelWindow)}s before
+                each due date. Withdrawals close once the window ends.
               </li>
               <li className="py-2.5">
-                Refund safeguard: if the cycle stays underfunded past the refund
-                deadline, pull back 100% of what you put in.
+                Refund safeguard: if a cycle misses the refund deadline (
+                {String(matchedPot.params.refundAfter)}s after due), pull back
+                100% of your contribution.
               </li>
             </ul>
           </div>
@@ -221,7 +284,7 @@ function JoinContent() {
           <div className="field-wrap">
             <div className="field-box">
               <label htmlFor="invite-code" className="field-label">
-                Invite code
+                32-byte invite secret
               </label>
               <input
                 id="invite-code"
@@ -232,11 +295,11 @@ function JoinContent() {
                   setInviteCode(e.target.value);
                   if (errorMsg) setErrorMsg(null);
                 }}
-                className="field-input field-input-mono"
+                className="field-input field-input-mono text-xs"
               />
             </div>
             <p className="field-helper">
-              Checked against the salted invite hash on-chain.
+              Hashed with keccak256 over raw 32 bytes before matching on-chain.
             </p>
           </div>
 
@@ -254,7 +317,7 @@ function JoinContent() {
                   name="email"
                   type="email"
                   autoComplete="email"
-                  placeholder="meera@potpay.example"
+                  placeholder="isha@potpay.example"
                   value={emailInput}
                   onChange={(e) => {
                     setEmailInput(e.target.value);
@@ -264,7 +327,7 @@ function JoinContent() {
                 />
               </div>
               <p className="field-helper">
-                No seed phrase or wallet pop-up needed.
+                No seed phrase or gas prompt needed.
               </p>
             </div>
           )}
@@ -280,7 +343,7 @@ function JoinContent() {
 
           <button
             type="submit"
-            disabled={isJoining}
+            disabled={isJoining || (linkRole === "landlord" && !landlordHashMatches)}
             className="btn btn-primary whitespace-nowrap w-full"
           >
             {isJoining ? (
@@ -288,7 +351,7 @@ function JoinContent() {
                 <Loader2 size={18} className="animate-spin" aria-hidden="true" />
                 <span>Joining pot</span>
               </>
-            ) : role === "landlord" ? (
+            ) : linkRole === "landlord" ? (
               <span>Accept and claim landlord slot</span>
             ) : (
               <span>Accept and join pot</span>

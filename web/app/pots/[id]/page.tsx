@@ -13,16 +13,34 @@ import {
   Loader2,
   ShieldCheck,
 } from "lucide-react";
+import { encodeFunctionData, parseAbi } from "viem";
 import { PaySheetContent } from "@/components/PaySheetContent";
 import { useAuth } from "@/lib/auth/useAuth";
-import { getActiveChainKey } from "@/lib/chains";
-import { usePotStore } from "@/lib/pot-store";
 import {
-  formatInr,
-  formatUsdc,
-  inrToUsdc,
+  formatChainDateTime,
+  formatCountdownSeconds,
+  getCycleWindowState,
+  useChainTime,
+} from "@/lib/chainTime";
+import {
+  buildLandlordInvitePath,
+  buildRoommateInvitePath,
+} from "@/lib/invite";
+import { usePotStore } from "@/lib/pot-store";
+import { computeNextActionFor } from "@/lib/pots";
+import {
+  formatInrFromUsdcBase,
+  formatUsdcBase,
   NETWORK_FEE_TEXT,
 } from "@/lib/rate";
+import { NEXT_ACTION_LABELS } from "@/lib/rent-params";
+
+const POT_ACTION_ABI = parseAbi([
+  "function withdraw(uint256 amount)",
+  "function release(uint256 cycle)",
+  "function markFailed(uint256 cycle)",
+  "function claimRefund(uint256 cycle)",
+]);
 
 export default function PotDetailPage({
   params,
@@ -31,14 +49,23 @@ export default function PotDetailPage({
 }) {
   const { id } = use(params);
   const router = useRouter();
-  const { user, signIn, sendTx } = useAuth();
-  const { getPot, withdrawFromPot, releasePotCycle } = usePotStore();
+  const { user, address, signIn, sendTx } = useAuth();
+  const {
+    getPot,
+    withdrawFromPot,
+    releasePotCycle,
+    markCycleFailed,
+    claimCycleRefund,
+  } = usePotStore();
+  const chainTime = useChainTime();
 
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [isSheetOpen, setIsSheetOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isWithdrawing, setIsWithdrawing] = useState(false);
   const [isReleasing, setIsReleasing] = useState(false);
+  const [isFailing, setIsFailing] = useState(false);
+  const [isClaimingRefund, setIsClaimingRefund] = useState(false);
   const [copiedType, setCopiedType] = useState<"roommate" | "landlord" | null>(
     null
   );
@@ -59,23 +86,59 @@ export default function PotDetailPage({
     );
   }
 
-  const totalFunded = pot.members.reduce((sum, m) => sum + m.contributedInr, 0);
-  const pct = Math.min(
-    100,
-    Math.round((totalFunded / Math.max(1, pot.rentInr)) * 100)
+  const activeCycleIdx = Math.min(
+    pot.settledCycles,
+    Math.max(0, pot.cycles.length - 1)
   );
-  const isFullyFunded = totalFunded >= pot.rentInr;
+  const activeCycle = pot.cycles[activeCycleIdx];
+  const totalFunded = activeCycle?.totalUsdcBase ?? 0n;
+  const rentAmount = pot.params.rentAmount;
+  const pct =
+    rentAmount > 0n
+      ? Math.min(100, Number((totalFunded * 100n) / rentAmount))
+      : 0;
+  const isFullyFunded = totalFunded >= rentAmount;
 
-  const currentMember = user
+  const windowState = activeCycle
+    ? getCycleWindowState({
+        dueDate: activeCycle.dueDate,
+        grace: Number(pot.params.grace),
+        cancelWindow: Number(pot.params.cancelWindow),
+        refundAfter: Number(pot.params.refundAfter),
+        fundedAt: activeCycle.fundedAt,
+        nowChainTime: chainTime,
+      })
+    : null;
+
+  const currentMember = address
     ? pot.members.find(
-        (m) =>
-          m.email.toLowerCase() === user.email.toLowerCase() || m.id === user.id
+        (m) => m.address.toLowerCase() === address.toLowerCase()
       )
     : undefined;
 
-  const hasContribution = Boolean(
-    currentMember && currentMember.contributedInr > 0
+  const myContribution = currentMember
+    ? activeCycle?.contributedByAddress[currentMember.address] ?? 0n
+    : 0n;
+
+  const showCancelButton = Boolean(
+    activeCycle?.status === "Open" &&
+      windowState?.isCancelOpen &&
+      myContribution > 0n
   );
+
+  const failedRefundCycle = address
+    ? pot.cycles.find(
+        (c) =>
+          c.status === "Failed" &&
+          (c.contributedByAddress[address] ?? 0n) > 0n
+      )
+    : undefined;
+
+  const latestReleased = [...pot.cycles]
+    .reverse()
+    .find((c) => c.status === "Released" && c.receiptId);
+
+  const nextActionHint = computeNextActionFor(pot, address, chainTime);
 
   function openPaySheet() {
     setActionError(null);
@@ -89,16 +152,28 @@ export default function PotDetailPage({
   }
 
   async function handleWithdraw() {
-    if (!pot) return;
+    if (!pot || !currentMember || myContribution <= 0n) return;
     setActionError(null);
     setIsWithdrawing(true);
     try {
-      const actingUser =
-        user ?? (await signIn("arjun@potpay.example", "roommate"));
-      await sendTx({
-        label: `Withdraw contribution from ${pot.name}`,
+      let actingAddr = address;
+      if (!user || !actingAddr) {
+        await signIn(currentMember.email, "roommate");
+        actingAddr = currentMember.address;
+      }
+      const data = encodeFunctionData({
+        abi: POT_ACTION_ABI,
+        functionName: "withdraw",
+        args: [myContribution],
       });
-      withdrawFromPot(pot.id, actingUser);
+      await sendTx([
+        {
+          to: pot.potAddress,
+          data,
+          label: `Withdraw ${formatInrFromUsdcBase(myContribution)}`,
+        },
+      ]);
+      withdrawFromPot(pot.id, actingAddr, myContribution);
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : "Could not withdraw funds."
@@ -109,21 +184,26 @@ export default function PotDetailPage({
   }
 
   async function handleRelease() {
-    if (!pot) return;
+    if (!pot || !activeCycle) return;
     setActionError(null);
     setIsReleasing(true);
     try {
-      const tx = await sendTx({
-        label: `Release rent for ${pot.name}`,
-        amountInr: pot.rentInr,
+      const data = encodeFunctionData({
+        abi: POT_ACTION_ABI,
+        functionName: "release",
+        args: [BigInt(activeCycle.cycleIndex)],
       });
-      const chainLabel =
-        getActiveChainKey() === "base-sepolia" ? "Base Sepolia" : "Anvil (Local)";
+      const txHash = await sendTx([
+        {
+          to: pot.potAddress,
+          data,
+          label: `Release cycle ${activeCycle.cycleIndex + 1} rent`,
+        },
+      ]);
       const { receipt } = releasePotCycle(
         pot.id,
-        tx.txRef,
-        tx.explorerUrl,
-        chainLabel
+        activeCycle.cycleIndex,
+        txHash
       );
       router.push(`/receipts/${receipt.id}`);
     } catch (err) {
@@ -135,13 +215,75 @@ export default function PotDetailPage({
     }
   }
 
+  async function handleMarkFailed() {
+    if (!pot || !activeCycle) return;
+    setActionError(null);
+    setIsFailing(true);
+    try {
+      const data = encodeFunctionData({
+        abi: POT_ACTION_ABI,
+        functionName: "markFailed",
+        args: [BigInt(activeCycle.cycleIndex)],
+      });
+      await sendTx([
+        {
+          to: pot.potAddress,
+          data,
+          label: `Mark cycle ${activeCycle.cycleIndex + 1} failed`,
+        },
+      ]);
+      markCycleFailed(pot.id, activeCycle.cycleIndex);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Could not mark cycle failed."
+      );
+    } finally {
+      setIsFailing(false);
+    }
+  }
+
+  async function handleClaimRefund() {
+    if (!pot || !failedRefundCycle || !address) return;
+    setActionError(null);
+    setIsClaimingRefund(true);
+    try {
+      const data = encodeFunctionData({
+        abi: POT_ACTION_ABI,
+        functionName: "claimRefund",
+        args: [BigInt(failedRefundCycle.cycleIndex)],
+      });
+      await sendTx([
+        {
+          to: pot.potAddress,
+          data,
+          label: `Claim refund for cycle ${failedRefundCycle.cycleIndex + 1}`,
+        },
+      ]);
+      claimCycleRefund(pot.id, failedRefundCycle.cycleIndex, address);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Could not claim refund."
+      );
+    } finally {
+      setIsClaimingRefund(false);
+    }
+  }
+
   async function copyInvite(role: "roommate" | "landlord") {
     if (!pot) return;
-    const code =
-      role === "landlord" ? pot.landlordInviteCode : pot.roommateInviteCode;
-    const path = `/join?pot=${encodeURIComponent(pot.id)}&role=${role}&code=${encodeURIComponent(code)}`;
+    const path =
+      role === "landlord"
+        ? buildLandlordInvitePath({
+            potId: pot.id,
+            landlordSecret: pot.landlordSecret,
+            landlordName: pot.landlordDisplayName,
+            landlordSalt: pot.landlordSalt,
+          })
+        : buildRoommateInvitePath(pot.id, pot.joinSecret);
     const origin =
-      typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
+      typeof window !== "undefined"
+        ? window.location.origin
+        : "http://localhost:3000";
     try {
       await navigator.clipboard.writeText(`${origin}${path}`);
       setCopiedType(role);
@@ -150,6 +292,31 @@ export default function PotDetailPage({
       setCopiedType(role);
     }
   }
+
+  const releaseStatusLabel =
+    pot.potStatus === "Completed"
+      ? "Completed"
+      : activeCycle?.status === "Failed"
+      ? "Cycle failed"
+      : windowState?.isDue
+      ? isFullyFunded
+        ? "Due now (ready to release)"
+        : windowState.isRefundReady
+        ? "Refund deadline passed"
+        : "Due (waiting for shares)"
+      : `Next release in ${formatCountdownSeconds(
+          activeCycle?.dueDate ?? chainTime,
+          chainTime
+        )}`;
+
+  const cancelStatusLabel = !windowState
+    ? "Settled"
+    : windowState.isCancelOpen
+    ? `Open (${formatCountdownSeconds(
+        windowState.cancelDeadline,
+        chainTime
+      )} left)`
+    : `Closed at ${formatChainDateTime(windowState.cancelDeadline)}`;
 
   return (
     <section className="py-6 flex flex-col gap-6">
@@ -161,14 +328,22 @@ export default function PotDetailPage({
         <div className="flex items-center gap-1.5">
           <span
             className={
-              pot.cycleStatus === "Released" || pot.cycleStatus === "Funded"
+              pot.potStatus === "Completed" || isFullyFunded
                 ? "pill pill-green"
+                : activeCycle?.status === "Failed"
+                ? "pill pill-error"
                 : "pill pill-accent"
             }
           >
-            {pot.cycleStatus === "Open" ? "Funding" : pot.cycleStatus}
+            {pot.potStatus === "Draft"
+              ? "Draft"
+              : activeCycle?.status === "Failed"
+              ? "Failed"
+              : isFullyFunded
+              ? "Funded"
+              : "Funding"}
           </span>
-          {pot.lateFlag && (
+          {windowState?.isLate && (
             <span className="pill pill-error">Late after grace</span>
           )}
         </div>
@@ -183,15 +358,15 @@ export default function PotDetailPage({
         <div className="entry-head flex items-baseline justify-between gap-3">
           <div>
             <span className="text-xs opacity-80 block">
-              Cycle {pot.cycleNumber} of {pot.totalCycles}
+              Cycle {activeCycleIdx + 1} of {String(pot.params.cycles)}
             </span>
             <span className="num text-2xl font-semibold">
-              {formatInr(totalFunded)} of {formatInr(pot.rentInr)}
+              {formatInrFromUsdcBase(totalFunded)} of{" "}
+              {formatInrFromUsdcBase(rentAmount)}
             </span>
           </div>
           <span className="num text-xs opacity-85">
-            {formatUsdc(inrToUsdc(totalFunded))} of{" "}
-            {formatUsdc(inrToUsdc(pot.rentInr))}
+            {formatUsdcBase(totalFunded)} of {formatUsdcBase(rentAmount)}
           </span>
         </div>
 
@@ -220,19 +395,19 @@ export default function PotDetailPage({
               <span className="text-[var(--color-muted)]">Release timer</span>
               <span className="inline-flex items-center gap-1.5 num font-medium">
                 <Clock size={14} aria-hidden="true" />
-                <span>{pot.countdownLabel}</span>
+                <span>{releaseStatusLabel}</span>
               </span>
             </div>
             <div className="py-2.5 flex items-center justify-between gap-3">
               <span className="text-[var(--color-muted)]">Cancel window</span>
               <span className="num text-[var(--color-ink-2)]">
-                {pot.cancelWindowLabel}
+                {cancelStatusLabel}
               </span>
             </div>
             <div className="py-2.5 flex items-center justify-between gap-3">
               <span className="text-[var(--color-muted)]">Landlord</span>
               <span className="inline-flex items-center gap-1.5 font-medium">
-                <span>{pot.landlordName}</span>
+                <span>{pot.landlordDisplayName}</span>
                 {pot.landlordEmailVerified && (
                   <ShieldCheck
                     size={15}
@@ -244,7 +419,16 @@ export default function PotDetailPage({
             </div>
             <div className="py-2.5 flex items-center justify-between gap-3">
               <span className="text-[var(--color-muted)]">Deposit escrow</span>
-              <span className="num">{formatInr(pot.depositInr)} held</span>
+              <Link
+                href={`/pots/${pot.id}/deposit`}
+                className="num underline font-medium"
+              >
+                {formatInrFromUsdcBase(pot.params.depositAmount)} ({pot.escrow.status})
+              </Link>
+            </div>
+            <div className="py-2.5 flex items-center justify-between gap-3">
+              <span className="text-[var(--color-muted)]">Next action hint</span>
+              <span className="pill">{NEXT_ACTION_LABELS[nextActionHint]}</span>
             </div>
             <div className="py-2.5 flex items-center justify-between gap-3">
               <span className="text-[var(--color-muted)]">Fee policy</span>
@@ -254,7 +438,7 @@ export default function PotDetailPage({
             </div>
           </div>
 
-          {pot.lateFlag && (
+          {windowState?.isLate && (
             <div className="p-3 rounded-[var(--radius-pill)] bg-[var(--color-accent-soft)] flex items-start gap-2.5 text-sm text-[var(--color-ink)]">
               <AlertTriangle
                 size={16}
@@ -262,7 +446,9 @@ export default function PotDetailPage({
                 aria-hidden="true"
               />
               <span>
-                Last share landed after the grace period ({pot.graceLabel}). The cycle receipt carries the late flag.
+                Cycle funded strictly after the grace deadline (
+                {formatChainDateTime(windowState.graceDeadline)}). Its release
+                receipt carries the late flag.
               </span>
             </div>
           )}
@@ -277,60 +463,90 @@ export default function PotDetailPage({
           )}
 
           <div className="flex flex-col gap-2.5">
-            {pot.cycleStatus !== "Released" && !isFullyFunded && (
-              <button
-                type="button"
-                onClick={openPaySheet}
-                className="btn btn-primary w-full"
-              >
-                Pay share
-              </button>
-            )}
+            {pot.potStatus === "Active" &&
+              activeCycle?.status === "Open" &&
+              !isFullyFunded &&
+              !windowState?.isContributionExpired && (
+                <button
+                  type="button"
+                  onClick={openPaySheet}
+                  className="btn btn-primary w-full"
+                >
+                  Pay share
+                </button>
+              )}
 
-            {isFullyFunded && pot.cycleStatus !== "Released" && (
+            {pot.potStatus === "Active" &&
+              activeCycle?.status === "Open" &&
+              isFullyFunded &&
+              windowState?.isDue && (
+                <button
+                  type="button"
+                  onClick={handleRelease}
+                  disabled={isReleasing}
+                  className="btn btn-primary whitespace-nowrap w-full"
+                >
+                  {isReleasing ? (
+                    <>
+                      <Loader2
+                        size={18}
+                        className="animate-spin"
+                        aria-hidden="true"
+                      />
+                      <span>Releasing rent</span>
+                    </>
+                  ) : (
+                    <span>Trigger release to {pot.landlordDisplayName}</span>
+                  )}
+                </button>
+              )}
+
+            {pot.potStatus === "Active" &&
+              activeCycle?.status === "Open" &&
+              !isFullyFunded &&
+              windowState?.isRefundReady && (
+                <button
+                  type="button"
+                  onClick={handleMarkFailed}
+                  disabled={isFailing}
+                  className="btn btn-primary whitespace-nowrap w-full"
+                >
+                  {isFailing ? "Marking failed" : "Mark cycle failed"}
+                </button>
+              )}
+
+            {failedRefundCycle && (
               <button
                 type="button"
-                onClick={handleRelease}
-                disabled={isReleasing}
+                onClick={handleClaimRefund}
+                disabled={isClaimingRefund}
                 className="btn btn-primary whitespace-nowrap w-full"
               >
-                {isReleasing ? (
-                  <>
-                    <Loader2 size={18} className="animate-spin" aria-hidden="true" />
-                    <span>Releasing rent</span>
-                  </>
-                ) : (
-                  <span>Trigger release to {pot.landlordName}</span>
-                )}
+                {isClaimingRefund
+                  ? "Claiming refund"
+                  : `Claim cycle ${failedRefundCycle.cycleIndex + 1} refund`}
               </button>
             )}
 
             <div className="grid grid-cols-2 gap-2">
-              {pot.cycleStatus !== "Released" ? (
+              {showCancelButton ? (
                 <button
                   type="button"
                   onClick={handleWithdraw}
-                  disabled={!pot.cancelOpen || !hasContribution || isWithdrawing}
+                  disabled={isWithdrawing}
                   className="btn btn-sm"
-                  title={
-                    !pot.cancelOpen
-                      ? "Cancel window closed for this cycle"
-                      : !hasContribution
-                      ? "No active contribution to withdraw"
-                      : "Withdraw your own contribution"
-                  }
                 >
                   {isWithdrawing ? "Withdrawing" : "Cancel share"}
                 </button>
               ) : (
-                <Link href={`/pots/${pot.id}/pay`} className="btn btn-sm">
-                  Pay sheet
+                <Link href={`/pots/${pot.id}/deposit`} className="btn btn-sm">
+                  Deposit escrow
                 </Link>
               )}
 
-              {pot.latestReceiptId ? (
+              {latestReleased?.receiptId ? (
                 <Link
-                  href={`/receipts/${pot.latestReceiptId}`}
+                  href={`/receipts/${latestReleased.receiptId}`}
                   className="btn btn-sm"
                 >
                   <FileText size={15} aria-hidden="true" />
@@ -352,21 +568,34 @@ export default function PotDetailPage({
             Roommate ledger
           </h2>
           <span className="num text-xs text-[var(--color-muted)]">
-            {pot.members.length} of {pot.memberTarget} joined
+            {pot.members.length} of {String(pot.params.memberTarget)} joined
           </span>
         </div>
 
         <div className="ruled">
           {pot.members.map((member) => {
             const isYou =
-              user &&
-              (member.email.toLowerCase() === user.email.toLowerCase() ||
-                member.id === user.id);
+              address &&
+              member.address.toLowerCase() === address.toLowerCase();
+            const memberPaid =
+              activeCycle?.contributedByAddress[member.address] ?? 0n;
+            const statusText =
+              activeCycle?.status === "Failed"
+                ? (activeCycle.refundedByAddress[member.address] ?? 0n) > 0n
+                  ? "Refunded"
+                  : memberPaid > 0n
+                  ? "Refundable"
+                  : "Unpaid"
+                : memberPaid >= member.shareUsdcBase
+                ? "Paid"
+                : memberPaid > 0n
+                ? "Partial"
+                : "Pending";
 
             const memberPillClass =
-              member.status === "Paid"
+              statusText === "Paid" || statusText === "Refunded"
                 ? "pill pill-green"
-                : member.status === "Partial"
+                : statusText === "Partial" || statusText === "Refundable"
                 ? "pill pill-accent"
                 : "pill";
 
@@ -381,10 +610,13 @@ export default function PotDetailPage({
                       {member.name}
                     </span>
                     {isYou && <span className="pill">You</span>}
+                    {member.memberIndex === 1 && (
+                      <span className="pill">Creator</span>
+                    )}
                   </div>
-                  <div className="text-xs text-[var(--color-muted)] mt-0.5">
-                    {member.paidAtLabel
-                      ? `Funded ${member.paidAtLabel}`
+                  <div className="text-xs text-[var(--color-muted)] mt-0.5 num">
+                    {member.paidAtTs
+                      ? `Funded ${formatChainDateTime(member.paidAtTs)}`
                       : "Awaiting payment"}
                   </div>
                 </div>
@@ -392,13 +624,13 @@ export default function PotDetailPage({
                 <div className="flex items-center gap-3 shrink-0">
                   <div className="text-right">
                     <div className="num text-sm font-medium text-[var(--color-ink)]">
-                      {formatInr(member.contributedInr)}
+                      {formatInrFromUsdcBase(memberPaid)}
                     </div>
                     <div className="num text-xs text-[var(--color-muted)]">
-                      of {formatInr(member.shareInr)}
+                      of {formatInrFromUsdcBase(member.shareUsdcBase)}
                     </div>
                   </div>
-                  <span className={memberPillClass}>{member.status}</span>
+                  <span className={memberPillClass}>{statusText}</span>
                 </div>
               </div>
             );
@@ -408,22 +640,22 @@ export default function PotDetailPage({
 
       <details className="entry p-4">
         <summary className="text-sm font-medium cursor-pointer text-[var(--color-ink)]">
-          Invite codes and links
+          Invite links and on-chain hashes
         </summary>
         <div className="mt-4 flex flex-col gap-3 text-xs">
           <div className="flex items-center justify-between gap-2">
-            <div>
+            <div className="min-w-0">
               <div className="font-medium text-[var(--color-ink)]">
-                Roommate code
+                Roommate invite hash
               </div>
-              <div className="num text-[var(--color-muted)]">
-                {pot.roommateInviteCode}
+              <div className="num text-[var(--color-muted)] truncate max-w-[240px]">
+                {pot.params.joinCodeHash}
               </div>
             </div>
             <button
               type="button"
               onClick={() => copyInvite("roommate")}
-              className="btn btn-sm"
+              className="btn btn-sm shrink-0"
             >
               {copiedType === "roommate" ? (
                 <>
@@ -440,18 +672,18 @@ export default function PotDetailPage({
           </div>
 
           <div className="pt-3 border-t border-[var(--color-rule)] flex items-center justify-between gap-2">
-            <div>
+            <div className="min-w-0">
               <div className="font-medium text-[var(--color-ink)]">
-                Landlord code
+                Landlord invite hash
               </div>
-              <div className="num text-[var(--color-muted)]">
-                {pot.landlordInviteCode}
+              <div className="num text-[var(--color-muted)] truncate max-w-[240px]">
+                {pot.params.landlordCodeHash}
               </div>
             </div>
             <button
               type="button"
               onClick={() => copyInvite("landlord")}
-              className="btn btn-sm"
+              className="btn btn-sm shrink-0"
             >
               {copiedType === "landlord" ? (
                 <>

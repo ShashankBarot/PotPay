@@ -1,57 +1,202 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Check, Copy, Loader2 } from "lucide-react";
+import { encodeFunctionData, parseAbi } from "viem";
 import { useAuth } from "@/lib/auth/useAuth";
-import type { RentPotMock } from "@/lib/mock-data";
+import {
+  formatChainDateTime,
+  useChainTime,
+} from "@/lib/chainTime";
+import { getDeploymentConfig } from "@/lib/deployments";
+import {
+  buildLandlordInvitePath,
+  buildRoommateInvitePath,
+  createInviteBundle,
+  hashInviteSecret,
+  hashLandlordName,
+  deterministicBytes32,
+} from "@/lib/invite";
+import type { RentPotRecord } from "@/lib/mock-data";
 import { usePotStore } from "@/lib/pot-store";
 import {
-  formatInr,
-  formatUsdc,
+  formatInrFromUsdcBase,
+  formatUsdcBase,
   INR_PER_USDC,
-  inrToUsdc,
+  inrToUsdcBase,
   NETWORK_FEE_TEXT,
-  splitRentInr,
+  splitSharesBaseUnits,
 } from "@/lib/rate";
+import {
+  computeLeaseEnd,
+  DEMO_TIMERS_PRESET,
+  STANDARD_TIMERS_PRESET,
+  validateRentParams,
+  type RentParams,
+} from "@/lib/rent-params";
+
+const FACTORY_CREATE_ABI = parseAbi([
+  "function createRentPot((address token,uint256 rentAmount,uint256 cycles,uint256 period,uint256 firstDue,uint256 grace,uint256 cancelWindow,uint256 refundAfter,uint256 memberTarget,bytes32 joinCodeHash,bytes32 landlordCodeHash,bytes32 landlordNameHash,uint256 depositAmount,address mediator,uint256 claimWindow,uint256 disputeWindow,uint256 mediatorTimeout) params) returns (address pot, address escrow)",
+]);
 
 type Step = 1 | 2 | 3;
 
 export default function CreatePotPage() {
-  const { user, signIn, sendTx } = useAuth();
+  const { user, address, signIn, sendTx } = useAuth();
   const { createPot } = usePotStore();
+  const chainTime = useChainTime();
+  const deployment = getDeploymentConfig();
 
   const [step, setStep] = useState<Step>(1);
   const [name, setName] = useState("Indiranagar 3BHK");
   const [addressLine, setAddressLine] = useState("100 Feet Road, Bengaluru");
   const [rentInput, setRentInput] = useState("24000");
-  const [dueDateLabel, setDueDateLabel] = useState("2026-12-15");
-  const [totalCycles, setTotalCycles] = useState("12");
+  const [cyclesInput, setCyclesInput] = useState("3");
   const [demoTimers, setDemoTimers] = useState(true);
+  const [firstDueOffsetSeconds, setFirstDueOffsetSeconds] = useState("120");
+
+  // Editable timer fields (pre-populated by demoTimers toggle)
+  const [periodInput, setPeriodInput] = useState(
+    String(DEMO_TIMERS_PRESET.period)
+  );
+  const [graceInput, setGraceInput] = useState(
+    String(DEMO_TIMERS_PRESET.grace)
+  );
+  const [cancelWindowInput, setCancelWindowInput] = useState(
+    String(DEMO_TIMERS_PRESET.cancelWindow)
+  );
+  const [refundAfterInput, setRefundAfterInput] = useState(
+    String(DEMO_TIMERS_PRESET.refundAfter)
+  );
 
   const [memberTarget, setMemberTarget] = useState(3);
 
   const [landlordName, setLandlordName] = useState("Mr. Rao");
   const [depositInput, setDepositInput] = useState("48000");
+  const [mediatorInput, setMediatorInput] = useState<string>(
+    deployment.defaultMediator
+  );
 
   const [stepError, setStepError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
-  const [createdPot, setCreatedPot] = useState<RentPotMock | null>(null);
+  const [createdPot, setCreatedPot] = useState<RentPotRecord | null>(null);
   const [copiedRole, setCopiedRole] = useState<"roommate" | "landlord" | null>(
     null
   );
 
-  const rentInr = Math.max(0, Math.round(Number(rentInput) || 0));
-  const depositInr = Math.max(0, Math.round(Number(depositInput) || 0));
-  const split = splitRentInr(rentInr, memberTarget);
+  function applyTimerPreset(useDemo: boolean) {
+    setDemoTimers(useDemo);
+    const preset = useDemo ? DEMO_TIMERS_PRESET : STANDARD_TIMERS_PRESET;
+    setPeriodInput(String(preset.period));
+    setGraceInput(String(preset.grace));
+    setCancelWindowInput(String(preset.cancelWindow));
+    setRefundAfterInput(String(preset.refundAfter));
+    setFirstDueOffsetSeconds(useDemo ? "120" : "2592000");
+  }
+
+  const rentUsdcBase = inrToUsdcBase(rentInput);
+  const depositUsdcBase = inrToUsdcBase(depositInput);
+  const split = useMemo(
+    () => splitSharesBaseUnits(rentUsdcBase, Math.max(2, memberTarget)),
+    [rentUsdcBase, memberTarget]
+  );
+
+  const firstDueSeconds = BigInt(
+    chainTime + Math.max(0, Math.floor(Number(firstDueOffsetSeconds) || 0))
+  );
+  const cyclesBig = BigInt(Math.max(0, Math.floor(Number(cyclesInput) || 0)));
+  const periodBig = BigInt(Math.max(0, Math.floor(Number(periodInput) || 0)));
+  const graceBig = BigInt(Math.max(0, Math.floor(Number(graceInput) || 0)));
+  const cancelBig = BigInt(
+    Math.max(0, Math.floor(Number(cancelWindowInput) || 0))
+  );
+  const refundAfterBig = BigInt(
+    Math.max(0, Math.floor(Number(refundAfterInput) || 0))
+  );
+  const preset = demoTimers ? DEMO_TIMERS_PRESET : STANDARD_TIMERS_PRESET;
+  const leaseEnd = computeLeaseEnd(firstDueSeconds, cyclesBig, periodBig);
+
+  const previewParams: RentParams = useMemo(() => {
+    const sampleSalt = deterministicBytes32("preview-salt");
+    return {
+      token: deployment.mockUsdc,
+      rentAmount: rentUsdcBase,
+      cycles: cyclesBig,
+      period: periodBig,
+      firstDue: firstDueSeconds,
+      grace: graceBig,
+      cancelWindow: cancelBig,
+      refundAfter: refundAfterBig,
+      memberTarget: BigInt(memberTarget),
+      joinCodeHash: hashInviteSecret(deterministicBytes32("preview-join")),
+      landlordCodeHash: hashInviteSecret(deterministicBytes32("preview-ll")),
+      landlordNameHash: hashLandlordName(
+        landlordName || "Landlord",
+        sampleSalt
+      ),
+      depositAmount: depositUsdcBase,
+      mediator: (mediatorInput.trim() || deployment.defaultMediator) as `0x${string}`,
+      claimWindow: preset.claimWindow,
+      disputeWindow: preset.disputeWindow,
+      mediatorTimeout: preset.mediatorTimeout,
+    };
+  }, [
+    deployment.mockUsdc,
+    deployment.defaultMediator,
+    rentUsdcBase,
+    cyclesBig,
+    periodBig,
+    firstDueSeconds,
+    graceBig,
+    cancelBig,
+    refundAfterBig,
+    memberTarget,
+    landlordName,
+    depositUsdcBase,
+    mediatorInput,
+    preset.claimWindow,
+    preset.disputeWindow,
+    preset.mediatorTimeout,
+  ]);
+
+  const validation = useMemo(
+    () =>
+      validateRentParams(
+        previewParams,
+        chainTime,
+        address ?? "0xA1048F29C01E4B9031A6D5E2B790C41288C2410A"
+      ),
+    [previewParams, chainTime, address]
+  );
 
   function goToStep2() {
     if (!name.trim()) {
       setStepError("Enter a name for the flat or pot.");
       return;
     }
-    if (rentInr < 80) {
-      setStepError("Monthly rent must be at least ₹80 (1 USDC).");
+    if (validation.fieldErrors.rentAmount) {
+      setStepError(validation.fieldErrors.rentAmount);
+      return;
+    }
+    if (validation.fieldErrors.cycles) {
+      setStepError(validation.fieldErrors.cycles);
+      return;
+    }
+    if (validation.fieldErrors.period) {
+      setStepError(validation.fieldErrors.period);
+      return;
+    }
+    if (validation.fieldErrors.firstDue) {
+      setStepError(validation.fieldErrors.firstDue);
+      return;
+    }
+    if (validation.fieldErrors.refundAfter) {
+      setStepError(validation.fieldErrors.refundAfter);
+      return;
+    }
+    if (validation.fieldErrors.cancelWindow) {
+      setStepError(validation.fieldErrors.cancelWindow);
       return;
     }
     setStepError(null);
@@ -59,6 +204,10 @@ export default function CreatePotPage() {
   }
 
   function goToStep3() {
+    if (memberTarget < 2) {
+      setStepError("Select at least 2 roommates.");
+      return;
+    }
     setStepError(null);
     setStep(3);
   }
@@ -69,36 +218,63 @@ export default function CreatePotPage() {
       setStepError("Enter the landlord's display name.");
       return;
     }
+    if (!validation.valid) {
+      setStepError(
+        validation.summaryError ?? "Check the pot parameters before creating."
+      );
+      return;
+    }
 
     setStepError(null);
     setIsCreating(true);
     try {
-      const actingUser =
-        user ?? (await signIn("arjun@potpay.example", "roommate"));
-      await sendTx({
-        label: `Create rent pot ${name.trim()}`,
-        amountInr: rentInr,
+      let actingUser = user;
+      let actingAddress = address;
+      if (!actingUser || !actingAddress) {
+        actingUser = await signIn("arjun@potpay.example", "roommate");
+        actingAddress = "0xA1048F29C01E4B9031A6D5E2B790C41288C2410A";
+      }
+
+      const bundle = createInviteBundle(landlordName);
+      const finalParams: RentParams = {
+        ...previewParams,
+        joinCodeHash: bundle.joinCodeHash,
+        landlordCodeHash: bundle.landlordCodeHash,
+        landlordNameHash: bundle.landlordNameHash,
+      };
+
+      const finalCheck = validateRentParams(
+        finalParams,
+        chainTime,
+        actingAddress
+      );
+      if (!finalCheck.valid) {
+        throw new Error(finalCheck.summaryError ?? "Invalid RentParams.");
+      }
+
+      const calldata = encodeFunctionData({
+        abi: FACTORY_CREATE_ABI,
+        functionName: "createRentPot",
+        args: [finalParams],
       });
 
-      const formattedDate = dueDateLabel
-        ? new Date(dueDateLabel).toLocaleDateString("en-GB", {
-            day: "2-digit",
-            month: "short",
-            year: "numeric",
-          })
-        : "15 Dec 2026";
+      await sendTx([
+        {
+          to: deployment.potFactory,
+          data: calldata,
+          label: `Deploy ${name.trim()} RentPot`,
+        },
+      ]);
 
       const pot = createPot({
         name,
         addressLine,
-        rentInr,
-        depositInr,
-        dueDateLabel: formattedDate,
-        totalCycles: Math.max(1, Number(totalCycles) || 12),
-        memberTarget,
-        landlordName,
+        landlordDisplayName: landlordName,
         demoTimers,
+        params: finalParams,
+        inviteBundle: bundle,
         creator: actingUser,
+        creatorAddress: actingAddress,
       });
       setCreatedPot(pot);
     } catch (err) {
@@ -110,18 +286,23 @@ export default function CreatePotPage() {
     }
   }
 
-  function buildInvitePath(pot: RentPotMock, role: "roommate" | "landlord") {
-    const code =
-      role === "landlord" ? pot.landlordInviteCode : pot.roommateInviteCode;
-    return `/join?pot=${encodeURIComponent(pot.id)}&role=${role}&code=${encodeURIComponent(code)}`;
-  }
+  async function handleCopy(pot: RentPotRecord, role: "roommate" | "landlord") {
+    const path =
+      role === "landlord"
+        ? buildLandlordInvitePath({
+            potId: pot.id,
+            landlordSecret: pot.landlordSecret,
+            landlordName: pot.landlordDisplayName,
+            landlordSalt: pot.landlordSalt,
+          })
+        : buildRoommateInvitePath(pot.id, pot.joinSecret);
 
-  async function handleCopy(pot: RentPotMock, role: "roommate" | "landlord") {
     const origin =
-      typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
-    const fullUrl = `${origin}${buildInvitePath(pot, role)}`;
+      typeof window !== "undefined"
+        ? window.location.origin
+        : "http://localhost:3000";
     try {
-      await navigator.clipboard.writeText(fullUrl);
+      await navigator.clipboard.writeText(`${origin}${path}`);
       setCopiedRole(role);
       setTimeout(() => setCopiedRole(null), 1800);
     } catch {
@@ -130,8 +311,16 @@ export default function CreatePotPage() {
   }
 
   if (createdPot) {
-    const roommatePath = buildInvitePath(createdPot, "roommate");
-    const landlordPath = buildInvitePath(createdPot, "landlord");
+    const roommatePath = buildRoommateInvitePath(
+      createdPot.id,
+      createdPot.joinSecret
+    );
+    const landlordPath = buildLandlordInvitePath({
+      potId: createdPot.id,
+      landlordSecret: createdPot.landlordSecret,
+      landlordName: createdPot.landlordDisplayName,
+      landlordSalt: createdPot.landlordSalt,
+    });
 
     return (
       <section className="py-6 flex flex-col gap-6">
@@ -139,14 +328,19 @@ export default function CreatePotPage() {
           <span className="pill pill-green self-start">Pot created</span>
           <h1 className="page-title">Share your two invite links</h1>
           <p className="text-sm text-[var(--color-muted)]">
-            You joined automatically as roommate 1 of {createdPot.memberTarget}. Send the right link to your roommates and landlord.
+            You joined automatically as roommate 1 of{" "}
+            {String(createdPot.params.memberTarget)}. Names stay off-chain; the
+            landlord link carries the salted name checked against{" "}
+            <span className="num">landlordNameHash</span>.
           </p>
         </div>
 
         <div className="entry">
           <div className="entry-head flex items-center justify-between gap-3">
             <span className="font-medium text-base">{createdPot.name}</span>
-            <span className="num text-sm">{formatInr(createdPot.rentInr)} / mo</span>
+            <span className="num text-sm">
+              {formatInrFromUsdcBase(createdPot.params.rentAmount)} / mo
+            </span>
           </div>
 
           <div className="p-5 flex flex-col gap-5">
@@ -156,7 +350,7 @@ export default function CreatePotPage() {
                   Roommate invite link
                 </span>
                 <span className="num text-xs text-[var(--color-muted)]">
-                  {createdPot.memberTarget - 1} slots open
+                  {Number(createdPot.params.memberTarget) - 1} slots open
                 </span>
               </div>
               <div className="p-3 rounded-[var(--radius-pill)] bg-[var(--color-paper)] border border-[var(--color-rule)] num text-xs text-[var(--color-ink-2)] break-all">
@@ -192,7 +386,7 @@ export default function CreatePotPage() {
                   Landlord invite link
                 </span>
                 <span className="text-xs text-[var(--color-muted)]">
-                  For {createdPot.landlordName}
+                  Includes name + salt for {createdPot.landlordDisplayName}
                 </span>
               </div>
               <div className="p-3 rounded-[var(--radius-pill)] bg-[var(--color-paper)] border border-[var(--color-rule)] num text-xs text-[var(--color-ink-2)] break-all">
@@ -225,7 +419,10 @@ export default function CreatePotPage() {
         </div>
 
         <div className="flex flex-col gap-3">
-          <Link href={`/pots/${createdPot.id}`} className="btn btn-primary w-full">
+          <Link
+            href={`/pots/${createdPot.id}`}
+            className="btn btn-primary w-full"
+          >
             Open pot ledger
           </Link>
           <Link href="/dashboard" className="btn w-full">
@@ -256,11 +453,11 @@ export default function CreatePotPage() {
         </h1>
         <p className="text-sm text-[var(--color-muted)]">
           {step === 1 &&
-            "Set the monthly pot total in rupees and choose your schedule."}
+            "Set monthly rent in rupees and configure on-chain cycle timers."}
           {step === 2 &&
-            "Choose how many roommates split the monthly rent equally."}
+            "Choose how many roommates split the pot (creator absorbs integer remainder)."}
           {step === 3 &&
-            "Name your landlord and confirm the deposit escrow amount."}
+            "Hash the landlord name off-chain and review all 17 RentParams fields."}
         </p>
       </div>
 
@@ -292,10 +489,9 @@ export default function CreatePotPage() {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   className="field-input"
-                  placeholder="Indiranagar 3BHK"
                 />
               </div>
-              <p className="field-helper">Visible to all roommates and your landlord.</p>
+              <p className="field-helper">Off-chain display label only.</p>
             </div>
 
             <div className="field-wrap">
@@ -310,16 +506,15 @@ export default function CreatePotPage() {
                   value={addressLine}
                   onChange={(e) => setAddressLine(e.target.value)}
                   className="field-input"
-                  placeholder="100 Feet Road, Bengaluru"
                 />
               </div>
-              <p className="field-helper">Kept off-chain in prototype display.</p>
+              <p className="field-helper">Never stored on-chain.</p>
             </div>
 
             <div className="field-wrap">
               <div
                 className="field-box"
-                data-invalid={stepError ? "true" : "false"}
+                data-invalid={validation.fieldErrors.rentAmount ? "true" : "false"}
               >
                 <label htmlFor="pot-rent" className="field-label">
                   Monthly rent in rupees (₹)
@@ -329,7 +524,7 @@ export default function CreatePotPage() {
                   name="rentInr"
                   type="number"
                   inputMode="numeric"
-                  min={80}
+                  min={1}
                   step={1}
                   value={rentInput}
                   onChange={(e) => setRentInput(e.target.value)}
@@ -338,67 +533,168 @@ export default function CreatePotPage() {
               </div>
               <p
                 className="field-helper"
-                data-error={stepError ? "true" : "false"}
+                data-error={validation.fieldErrors.rentAmount ? "true" : "false"}
               >
-                {stepError
-                  ? stepError
-                  : `Equals ${formatUsdc(inrToUsdc(rentInr))} at ₹${INR_PER_USDC} per USDC.`}
+                {validation.fieldErrors.rentAmount ??
+                  `Converts to ${formatUsdcBase(rentUsdcBase)} at ₹${INR_PER_USDC} per USDC.`}
               </p>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div className="field-wrap">
-                <div className="field-box">
-                  <label htmlFor="pot-due-date" className="field-label">
-                    First due date
-                  </label>
-                  <input
-                    id="pot-due-date"
-                    name="dueDate"
-                    type="date"
-                    value={dueDateLabel}
-                    onChange={(e) => setDueDateLabel(e.target.value)}
-                    className="field-input field-input-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="field-wrap">
-                <div className="field-box">
-                  <label htmlFor="pot-cycles" className="field-label">
-                    Lease months
-                  </label>
-                  <input
-                    id="pot-cycles"
-                    name="totalCycles"
-                    type="number"
-                    inputMode="numeric"
-                    min={1}
-                    max={36}
-                    value={totalCycles}
-                    onChange={(e) => setTotalCycles(e.target.value)}
-                    className="field-input field-input-mono"
-                  />
-                </div>
-              </div>
             </div>
 
             <label className="flex items-start gap-3 p-3 rounded-[var(--radius-pill)] bg-[var(--color-paper)] border border-[var(--color-rule)] cursor-pointer">
               <input
                 type="checkbox"
                 checked={demoTimers}
-                onChange={(e) => setDemoTimers(e.target.checked)}
+                onChange={(e) => applyTimerPreset(e.target.checked)}
                 className="mt-1 h-4 w-4 accent-[var(--color-accent)]"
               />
               <span className="text-sm text-[var(--color-ink)]">
                 <span className="font-medium block">
-                  Demo timers (2 minute month)
+                  Demo timers (120s cycle)
                 </span>
                 <span className="text-xs text-[var(--color-muted)] block mt-0.5">
-                  Uses 120s cycle, 30s grace, 30s cancel window, 60s refund-after for live testnet demos.
+                  Sets period 120s, grace 30s, cancelWindow 30s, refundAfter
+                  60s, plus short deposit windows (60s/60s/90s).
                 </span>
               </span>
             </label>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="field-wrap">
+                <div
+                  className="field-box"
+                  data-invalid={validation.fieldErrors.firstDue ? "true" : "false"}
+                >
+                  <label htmlFor="first-due-offset" className="field-label">
+                    First due in (seconds)
+                  </label>
+                  <input
+                    id="first-due-offset"
+                    name="firstDueOffset"
+                    type="number"
+                    inputMode="numeric"
+                    value={firstDueOffsetSeconds}
+                    onChange={(e) => setFirstDueOffsetSeconds(e.target.value)}
+                    className="field-input field-input-mono"
+                  />
+                </div>
+                <p
+                  className="field-helper"
+                  data-error={validation.fieldErrors.firstDue ? "true" : "false"}
+                >
+                  {validation.fieldErrors.firstDue ??
+                    formatChainDateTime(Number(firstDueSeconds))}
+                </p>
+              </div>
+
+              <div className="field-wrap">
+                <div
+                  className="field-box"
+                  data-invalid={validation.fieldErrors.cycles ? "true" : "false"}
+                >
+                  <label htmlFor="pot-cycles" className="field-label">
+                    Cycles
+                  </label>
+                  <input
+                    id="pot-cycles"
+                    name="cycles"
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    value={cyclesInput}
+                    onChange={(e) => setCyclesInput(e.target.value)}
+                    className="field-input field-input-mono"
+                  />
+                </div>
+                <p className="field-helper">
+                  Lease ends {formatChainDateTime(Number(leaseEnd))}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="field-wrap">
+                <div
+                  className="field-box"
+                  data-invalid={validation.fieldErrors.period ? "true" : "false"}
+                >
+                  <label htmlFor="timer-period" className="field-label">
+                    Period (s)
+                  </label>
+                  <input
+                    id="timer-period"
+                    type="number"
+                    inputMode="numeric"
+                    value={periodInput}
+                    onChange={(e) => setPeriodInput(e.target.value)}
+                    className="field-input field-input-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="field-wrap">
+                <div
+                  className="field-box"
+                  data-invalid={
+                    validation.fieldErrors.cancelWindow ? "true" : "false"
+                  }
+                >
+                  <label htmlFor="timer-cancel" className="field-label">
+                    Cancel window (s)
+                  </label>
+                  <input
+                    id="timer-cancel"
+                    type="number"
+                    inputMode="numeric"
+                    value={cancelWindowInput}
+                    onChange={(e) => setCancelWindowInput(e.target.value)}
+                    className="field-input field-input-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="field-wrap">
+                <div className="field-box">
+                  <label htmlFor="timer-grace" className="field-label">
+                    Grace (s)
+                  </label>
+                  <input
+                    id="timer-grace"
+                    type="number"
+                    inputMode="numeric"
+                    value={graceInput}
+                    onChange={(e) => setGraceInput(e.target.value)}
+                    className="field-input field-input-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="field-wrap">
+                <div
+                  className="field-box"
+                  data-invalid={
+                    validation.fieldErrors.refundAfter ? "true" : "false"
+                  }
+                >
+                  <label htmlFor="timer-refund" className="field-label">
+                    Refund after (s)
+                  </label>
+                  <input
+                    id="timer-refund"
+                    type="number"
+                    inputMode="numeric"
+                    value={refundAfterInput}
+                    onChange={(e) => setRefundAfterInput(e.target.value)}
+                    className="field-input field-input-mono"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {stepError && (
+              <p role="alert" className="text-xs text-[var(--color-error)]">
+                {stepError}
+              </p>
+            )}
 
             <button
               type="button"
@@ -414,7 +710,7 @@ export default function CreatePotPage() {
           <>
             <div className="flex flex-col gap-2">
               <span className="text-sm font-medium text-[var(--color-ink)]">
-                Total roommates (including you)
+                Total roommates (memberTarget &gt;= 2)
               </span>
               <div className="grid grid-cols-4 gap-2">
                 {[2, 3, 4, 5, 6, 7, 8].map((count) => {
@@ -442,32 +738,34 @@ export default function CreatePotPage() {
                   Monthly rent
                 </span>
                 <span className="num text-sm font-medium">
-                  {formatInr(rentInr)}
+                  {formatInrFromUsdcBase(rentUsdcBase)} (
+                  {formatUsdcBase(rentUsdcBase)})
                 </span>
               </div>
               <div className="py-3 flex items-center justify-between gap-3">
                 <span className="text-sm text-[var(--color-muted)]">
-                  Roommate share (each)
+                  Member share (2..{memberTarget})
                 </span>
                 <span className="num text-base font-medium text-[var(--color-ink)]">
-                  {formatInr(split.baseShareInr)}
+                  {formatInrFromUsdcBase(split.baseShare)}
                 </span>
               </div>
-              {split.remainderInr > 0 && (
-                <div className="py-3 flex items-center justify-between gap-3">
-                  <span className="text-sm text-[var(--color-muted)]">
-                    Creator share (includes ₹{split.remainderInr} rounding)
-                  </span>
-                  <span className="num text-sm font-medium">
-                    {formatInr(split.creatorShareInr)}
-                  </span>
-                </div>
-              )}
               <div className="py-3 flex items-center justify-between gap-3">
                 <span className="text-sm text-[var(--color-muted)]">
-                  Your slot
+                  Creator share (member #1)
                 </span>
-                <span className="text-sm">Roommate 1 (auto-joined)</span>
+                <span className="num text-sm font-medium">
+                  {formatInrFromUsdcBase(split.creatorShare)} (
+                  {formatUsdcBase(split.creatorShare)})
+                </span>
+              </div>
+              <div className="py-3 flex items-center justify-between gap-3">
+                <span className="text-sm text-[var(--color-muted)]">
+                  Base-unit remainder
+                </span>
+                <span className="num text-xs text-[var(--color-muted)]">
+                  {String(split.remainder)} micro-USDC to creator
+                </span>
               </div>
             </div>
 
@@ -493,12 +791,9 @@ export default function CreatePotPage() {
         {step === 3 && (
           <>
             <div className="field-wrap">
-              <div
-                className="field-box"
-                data-invalid={stepError ? "true" : "false"}
-              >
+              <div className="field-box">
                 <label htmlFor="landlord-name" className="field-label">
-                  Landlord display name
+                  Landlord display name (hashed off-chain)
                 </label>
                 <input
                   id="landlord-name"
@@ -510,15 +805,10 @@ export default function CreatePotPage() {
                     if (stepError) setStepError(null);
                   }}
                   className="field-input"
-                  placeholder="Mr. Rao"
                 />
               </div>
-              <p
-                className="field-helper"
-                data-error={stepError ? "true" : "false"}
-              >
-                {stepError ??
-                  "Landlord claims their payout slot with a separate invite link."}
+              <p className="field-helper">
+                Stored on-chain only as salted keccak256(name, salt).
               </p>
             </div>
 
@@ -539,19 +829,84 @@ export default function CreatePotPage() {
                 />
               </div>
               <p className="field-helper">
-                Held in neutral DepositEscrow ({formatUsdc(inrToUsdc(depositInr))}).
+                Equals {formatUsdcBase(depositUsdcBase)} held in DepositEscrow.
               </p>
             </div>
 
-            <div className="ruled">
-              <div className="py-2.5 flex items-center justify-between gap-3">
-                <span className="text-sm text-[var(--color-muted)]">
-                  Pot summary
-                </span>
-                <span className="num text-sm">
-                  {formatInr(rentInr)} across {memberTarget} roommates
-                </span>
+            <div className="field-wrap">
+              <div
+                className="field-box"
+                data-invalid={validation.fieldErrors.mediator ? "true" : "false"}
+              >
+                <label htmlFor="mediator-address" className="field-label">
+                  Dispute mediator address
+                </label>
+                <input
+                  id="mediator-address"
+                  name="mediator"
+                  type="text"
+                  value={mediatorInput}
+                  onChange={(e) => setMediatorInput(e.target.value)}
+                  className="field-input field-input-mono text-xs"
+                />
               </div>
+              <p
+                className="field-helper"
+                data-error={validation.fieldErrors.mediator ? "true" : "false"}
+              >
+                {validation.fieldErrors.mediator ??
+                  "Must be nonzero and distinct from creator."}
+              </p>
+            </div>
+
+            <details className="p-3 rounded-[var(--radius-pill)] bg-[var(--color-paper)] border border-[var(--color-rule)] text-xs">
+              <summary className="font-medium cursor-pointer text-[var(--color-ink)]">
+                Review 17-field RentParams struct
+              </summary>
+              <dl className="ruled mt-3">
+                <div className="py-1.5 flex justify-between gap-2">
+                  <dt className="text-[var(--color-muted)]">token</dt>
+                  <dd className="num truncate max-w-[200px]">{previewParams.token}</dd>
+                </div>
+                <div className="py-1.5 flex justify-between gap-2">
+                  <dt className="text-[var(--color-muted)]">rentAmount</dt>
+                  <dd className="num">{String(previewParams.rentAmount)}</dd>
+                </div>
+                <div className="py-1.5 flex justify-between gap-2">
+                  <dt className="text-[var(--color-muted)]">cycles / period</dt>
+                  <dd className="num">
+                    {String(previewParams.cycles)} / {String(previewParams.period)}s
+                  </dd>
+                </div>
+                <div className="py-1.5 flex justify-between gap-2">
+                  <dt className="text-[var(--color-muted)]">firstDue / leaseEnd</dt>
+                  <dd className="num">
+                    {String(previewParams.firstDue)} / {String(leaseEnd)}
+                  </dd>
+                </div>
+                <div className="py-1.5 flex justify-between gap-2">
+                  <dt className="text-[var(--color-muted)]">grace / cancel / refund</dt>
+                  <dd className="num">
+                    {String(previewParams.grace)}s / {String(previewParams.cancelWindow)}s /{" "}
+                    {String(previewParams.refundAfter)}s
+                  </dd>
+                </div>
+                <div className="py-1.5 flex justify-between gap-2">
+                  <dt className="text-[var(--color-muted)]">claim / dispute / timeout</dt>
+                  <dd className="num">
+                    {String(previewParams.claimWindow)}s /{" "}
+                    {String(previewParams.disputeWindow)}s /{" "}
+                    {String(previewParams.mediatorTimeout)}s
+                  </dd>
+                </div>
+                <div className="py-1.5 flex justify-between gap-2">
+                  <dt className="text-[var(--color-muted)]">depositAmount</dt>
+                  <dd className="num">{String(previewParams.depositAmount)}</dd>
+                </div>
+              </dl>
+            </details>
+
+            <div className="ruled">
               <div className="py-2.5 flex items-center justify-between gap-3">
                 <span className="text-sm text-[var(--color-muted)]">
                   Network fee
@@ -561,6 +916,12 @@ export default function CreatePotPage() {
                 </span>
               </div>
             </div>
+
+            {stepError && (
+              <p role="alert" className="text-xs text-[var(--color-error)]">
+                {stepError}
+              </p>
+            )}
 
             <div className="flex gap-2">
               <button
@@ -573,7 +934,7 @@ export default function CreatePotPage() {
               </button>
               <button
                 type="submit"
-                disabled={isCreating}
+                disabled={isCreating || !validation.valid}
                 className="btn btn-primary whitespace-nowrap flex-1"
               >
                 {isCreating ? (

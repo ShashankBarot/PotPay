@@ -22,7 +22,7 @@ export function TopBar() {
   return (
     <header className="app-header no-print">
       <div className="app-header-inner">
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           <Link
             href={user ? "/dashboard" : "/"}
             className="wordmark"
@@ -33,17 +33,28 @@ export function TopBar() {
           <span className="pill">{chainLabel}</span>
         </div>
 
-        <nav className="flex items-center gap-2" aria-label="Primary">
+        <nav className="flex items-center gap-1.5" aria-label="Primary">
           {user ? (
             <>
+              <Link
+                href={user.role === "landlord" ? "/landlord" : "/dashboard"}
+                className="btn btn-sm btn-ghost"
+              >
+                {user.role === "landlord" ? "Landlord" : "Pots"}
+              </Link>
+              {user.role !== "landlord" && pathname !== "/landlord" && (
+                <Link href="/landlord" className="btn btn-sm btn-ghost">
+                  Landlord
+                </Link>
+              )}
               {pathname !== "/pots/new" && (
                 <Link
                   href="/pots/new"
                   className="btn btn-sm"
                   aria-label="Create new pot"
                 >
-                  <Plus size={16} aria-hidden="true" />
-                  <span>New pot</span>
+                  <Plus size={15} aria-hidden="true" />
+                  <span>New</span>
                 </Link>
               )}
               <button
@@ -52,7 +63,7 @@ export function TopBar() {
                 className="btn btn-sm btn-ghost"
                 aria-label={`Sign out ${user.name}`}
               >
-                <span className="truncate max-w-[96px]">
+                <span className="truncate max-w-[72px]">
                   {user.name.split(" ")[0]}
                 </span>
                 <LogOut size={15} aria-hidden="true" />

@@ -3,6 +3,7 @@ import { Red_Hat_Display, Red_Hat_Mono, Red_Hat_Text } from "next/font/google";
 import "./globals.css";
 import { Providers } from "./providers";
 import { TopBar } from "@/components/TopBar";
+import { DemoPanel } from "@/components/DemoPanel";
 
 const redHatDisplay = Red_Hat_Display({
   subsets: ["latin"],
@@ -45,6 +46,7 @@ export default function RootLayout({
         <Providers>
           <TopBar />
           <main className="app-shell">{children}</main>
+          <DemoPanel />
         </Providers>
       </body>
     </html>

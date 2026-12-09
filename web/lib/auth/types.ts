@@ -1,4 +1,4 @@
-export type UserRole = "roommate" | "landlord";
+export type UserRole = "roommate" | "landlord" | "mediator";
 
 export interface AuthUser {
   id: string;
@@ -8,17 +8,11 @@ export interface AuthUser {
   emailVerified: boolean;
 }
 
-export interface SendTxRequest {
-  label: string;
-  amountInr?: number;
-  to?: `0x${string}`;
-}
-
-export interface SendTxResult {
-  txRef: string;
-  explorerUrl: string;
-  networkFeeInr: number;
-  confirmedAt: string;
+export interface TxCall {
+  to: `0x${string}`;
+  data?: `0x${string}`;
+  value?: bigint;
+  label?: string;
 }
 
 export interface AuthContextValue {
@@ -27,5 +21,5 @@ export interface AuthContextValue {
   isLoading: boolean;
   signIn: (email: string, role?: UserRole) => Promise<AuthUser>;
   signOut: () => Promise<void>;
-  sendTx: (request: SendTxRequest) => Promise<SendTxResult>;
+  sendTx: (calls: TxCall[]) => Promise<`0x${string}`>;
 }

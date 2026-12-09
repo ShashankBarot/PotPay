@@ -1,46 +1,58 @@
-import {
-  INITIAL_MOCK_RECEIPTS,
-  type PotReceipt,
-  type RentPotMock,
-} from "./mock-data";
-import { inrToUsdc } from "./rate";
+import { getExplorerTxUrl, type SupportedChainKey } from "./chains";
+import { getDeploymentConfig } from "./deployments";
+import type { RentPotRecord, RentReleasedReceipt } from "./mock-data";
 
 export function getReceiptById(
-  receipts: PotReceipt[],
+  receipts: RentReleasedReceipt[],
   id: string
-): PotReceipt | undefined {
+): RentReleasedReceipt | undefined {
   return receipts.find((receipt) => receipt.id === id);
 }
 
-export function buildReceiptFromPot(
-  pot: RentPotMock,
-  txRef: string,
-  explorerUrl: string,
-  chainName: string
-): PotReceipt {
-  const count = INITIAL_MOCK_RECEIPTS.length + pot.cycleNumber + 10;
+/**
+ * Models a receipt directly from RentPot's emitted RentReleased event:
+ * RentReleased(uint256 indexed receiptId, uint256 indexed cycle, address indexed landlord, uint256 amount, uint256 fundedAt, bool late)
+ */
+export function buildReceiptFromRentReleasedEvent(params: {
+  pot: RentPotRecord;
+  receiptId: bigint;
+  cycle: number;
+  landlord: `0x${string}`;
+  amount: bigint;
+  fundedAt: number;
+  late: boolean;
+  txHash: `0x${string}`;
+  blockNumber?: number;
+  chainKey: SupportedChainKey;
+}): RentReleasedReceipt {
+  const deployment = getDeploymentConfig(params.chainKey);
+  const dueDate =
+    Number(params.pot.params.firstDue) +
+    params.cycle * Number(params.pot.params.period);
+
   return {
-    id: `rcp-${pot.id}-c${pot.cycleNumber}`,
-    receiptNumber: `RCP-2026-${String(count).padStart(3, "0")}`,
-    potId: pot.id,
-    potName: pot.name,
-    cycleNumber: pot.cycleNumber,
-    totalCycles: pot.totalCycles,
-    amountInr: pot.rentInr,
-    amountUsdc: inrToUsdc(pot.rentInr),
-    networkFeeInr: 0,
-    landlordName: pot.landlordName,
-    landlordEmailVerified: pot.landlordEmailVerified,
-    landlordAddress: "0xD4097C18A3229E0154B2C887E3104F6291A07D22",
-    payers: pot.members.map((member) => ({
+    id: `rcp-${params.pot.id}-c${params.cycle + 1}`,
+    receiptId: params.receiptId,
+    cycle: params.cycle,
+    landlord: params.landlord,
+    amount: params.amount,
+    fundedAt: params.fundedAt,
+    late: params.late,
+    potId: params.pot.id,
+    potAddress: params.pot.potAddress,
+    potName: params.pot.name,
+    totalCycles: Number(params.pot.params.cycles),
+    dueDate,
+    landlordDisplayName: params.pot.landlordDisplayName,
+    landlordEmailVerified: params.pot.landlordEmailVerified,
+    payers: params.pot.members.map((member) => ({
       name: member.name,
-      shareInr: member.shareInr,
+      address: member.address,
+      shareUsdcBase: member.shareUsdcBase,
     })),
-    releasedAtLabel: "09 Dec 2026, Just now",
-    dueDateLabel: pot.dueDateLabel,
-    late: pot.lateFlag,
-    txRef,
-    chainName,
-    explorerUrl,
+    txHash: params.txHash,
+    blockNumber: params.blockNumber ?? deployment.deploymentBlock + 10,
+    chainKey: params.chainKey,
+    explorerUrl: getExplorerTxUrl(params.txHash, params.chainKey),
   };
 }

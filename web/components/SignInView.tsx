@@ -5,11 +5,16 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { DEMO_PERSONAS } from "@/lib/auth/AuthProvider";
+import type { UserRole } from "@/lib/auth/types";
 import { useAuth } from "@/lib/auth/useAuth";
+import { getSampleInviteUrls } from "@/lib/mock-data";
+import { usePotStore } from "@/lib/pot-store";
 import { INR_PER_USDC, NETWORK_FEE_TEXT } from "@/lib/rate";
 
 export function SignInView() {
   const { signIn, isLoading } = useAuth();
+  const { pots } = usePotStore();
+  const sampleInvite = pots[0] ? getSampleInviteUrls(pots[0]) : null;
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -31,7 +36,7 @@ export function SignInView() {
     }
   }
 
-  async function handleQuickPersona(personaEmail: string, role: "roommate" | "landlord") {
+  async function handleQuickPersona(personaEmail: string, role: UserRole) {
     setErrorMsg(null);
     setSubmitting(true);
     try {
@@ -151,7 +156,7 @@ export function SignInView() {
         <div className="py-3 flex items-center justify-between gap-4">
           <span>Have an invite link?</span>
           <Link
-            href="/join?pot=indiranagar-4bhk&role=roommate&code=RM-IND-402"
+            href={sampleInvite?.roommatePath ?? "/join"}
             className="font-medium text-[var(--color-ink)] underline"
           >
             Preview join screen

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
@@ -11,51 +11,73 @@ import {
   Plus,
   RefreshCw,
 } from "lucide-react";
+import { FaucetButton } from "@/components/FaucetButton";
 import { useAuth } from "@/lib/auth/useAuth";
-import type { RentPotMock } from "@/lib/mock-data";
-import { usePotStore } from "@/lib/pot-store";
+import { getActiveChainKey } from "@/lib/chains";
 import {
-  formatInr,
-  formatUsdc,
-  inrToUsdc,
+  formatCountdownSeconds,
+  getCycleWindowState,
+  useChainTime,
+} from "@/lib/chainTime";
+import { getSampleInviteUrls, type RentPotRecord } from "@/lib/mock-data";
+import { usePotStore } from "@/lib/pot-store";
+import { computeNextActionFor, mockPotDiscoveryService } from "@/lib/pots";
+import {
+  formatInrFromUsdcBase,
+  formatUsdcBase,
   NETWORK_FEE_TEXT,
 } from "@/lib/rate";
+import { NextAction } from "@/lib/rent-params";
 
-function potCycleTotalInr(pot: RentPotMock): number {
-  return pot.members.reduce((sum, m) => sum + m.contributedInr, 0);
-}
+function getActionCta(
+  pot: RentPotRecord,
+  userAddress: `0x${string}` | null,
+  chainTime: number
+) {
+  const hint = computeNextActionFor(pot, userAddress, chainTime);
+  const currentCycle = pot.cycles[pot.settledCycles];
+  const latestReleased = [...pot.cycles]
+    .reverse()
+    .find((c) => c.status === "Released" && c.receiptId);
 
-function getNextAction(pot: RentPotMock, userEmail?: string) {
-  const userSlot = userEmail
-    ? pot.members.find((m) => m.email.toLowerCase() === userEmail.toLowerCase())
-    : pot.members.find((m) => m.contributedInr < m.shareInr);
-
-  if (pot.cycleStatus === "Released" && pot.latestReceiptId) {
+  if (hint === NextAction.Contribute) {
+    const member = userAddress
+      ? pot.members.find(
+          (m) => m.address.toLowerCase() === userAddress.toLowerCase()
+        )
+      : pot.members.find(
+          (m) =>
+            (currentCycle?.contributedByAddress[m.address] ?? 0n) <
+            m.shareUsdcBase
+        );
+    const paid = member
+      ? currentCycle?.contributedByAddress[member.address] ?? 0n
+      : 0n;
+    const owed = member && member.shareUsdcBase > paid ? member.shareUsdcBase - paid : 0n;
     return {
-      label: "View receipt",
-      href: `/receipts/${pot.latestReceiptId}`,
-      primary: false,
-    };
-  }
-  if (pot.cycleStatus === "Funded") {
-    return {
-      label: "Open release view",
-      href: `/pots/${pot.id}`,
-      primary: true,
-    };
-  }
-  if (userSlot && userSlot.contributedInr < userSlot.shareInr) {
-    const owed = userSlot.shareInr - userSlot.contributedInr;
-    return {
-      label: `Pay ${formatInr(owed)}`,
+      label: owed > 0n ? `Pay ${formatInrFromUsdcBase(owed)}` : "Pay share",
       href: `/pots/${pot.id}/pay`,
       primary: true,
     };
   }
-  if (pot.status === "Draft") {
+  if (hint === NextAction.TriggerRelease) {
     return {
-      label: "Share invites",
+      label: "Trigger release",
       href: `/pots/${pot.id}`,
+      primary: true,
+    };
+  }
+  if (hint === NextAction.ClaimRefund) {
+    return {
+      label: "Claim refund",
+      href: `/pots/${pot.id}`,
+      primary: true,
+    };
+  }
+  if (latestReleased?.receiptId) {
+    return {
+      label: "View receipt",
+      href: `/receipts/${latestReleased.receiptId}`,
       primary: false,
     };
   }
@@ -67,10 +89,30 @@ function getNextAction(pot: RentPotMock, userEmail?: string) {
 }
 
 function DashboardContent() {
-  const { user } = useAuth();
+  const { user, address } = useAuth();
   const { pots, receipts } = usePotStore();
+  const chainTime = useChainTime();
   const searchParams = useSearchParams();
   const stateOverride = searchParams.get("state");
+
+  const [discoveredPots, setDiscoveredPots] = useState<RentPotRecord[]>(pots);
+
+  useEffect(() => {
+    let active = true;
+    mockPotDiscoveryService
+      .discoverPots(pots, {
+        userAddress: address,
+        chainKey: getActiveChainKey(),
+      })
+      .then((result) => {
+        if (active) setDiscoveredPots(result);
+      });
+    return () => {
+      active = false;
+    };
+  }, [pots, address]);
+
+  const sampleInvite = pots[0] ? getSampleInviteUrls(pots[0]) : null;
 
   if (stateOverride === "loading") {
     return (
@@ -84,11 +126,6 @@ function DashboardContent() {
           <div className="skeleton-bar h-4 w-64" />
           <div className="skeleton-bar h-3 w-full" />
           <div className="skeleton-bar h-12 w-full" />
-        </div>
-        <div className="entry p-5 flex flex-col gap-4">
-          <div className="skeleton-bar h-6 w-44" />
-          <div className="skeleton-bar h-4 w-56" />
-          <div className="skeleton-bar h-3 w-full" />
         </div>
       </section>
     );
@@ -116,7 +153,7 @@ function DashboardContent() {
     );
   }
 
-  if (stateOverride === "empty" || pots.length === 0) {
+  if (stateOverride === "empty" || discoveredPots.length === 0) {
     return (
       <section className="py-6 flex flex-col gap-6">
         <div className="flex flex-col gap-2">
@@ -136,7 +173,7 @@ function DashboardContent() {
               <span>Create pot</span>
             </Link>
             <Link
-              href="/join?pot=indiranagar-4bhk&role=roommate&code=RM-IND-402"
+              href={sampleInvite?.roommatePath ?? "/join"}
               className="btn"
             >
               <Link2 size={16} aria-hidden="true" />
@@ -161,7 +198,7 @@ function DashboardContent() {
         </div>
         <div className="flex items-center gap-2">
           <Link
-            href="/join?pot=indiranagar-4bhk&role=roommate&code=RM-IND-402"
+            href={sampleInvite?.roommatePath ?? "/join"}
             className="btn btn-sm"
           >
             <Link2 size={15} aria-hidden="true" />
@@ -174,28 +211,74 @@ function DashboardContent() {
         </div>
       </div>
 
+      <div className="entry p-4">
+        <FaucetButton />
+      </div>
+
       <div className="flex flex-col gap-4">
-        {pots.map((pot) => {
-          const totalFunded = potCycleTotalInr(pot);
-          const pct = Math.min(
-            100,
-            Math.round((totalFunded / Math.max(1, pot.rentInr)) * 100)
+        {discoveredPots.map((pot) => {
+          const activeIndex = Math.min(
+            pot.settledCycles,
+            Math.max(0, pot.cycles.length - 1)
           );
-          const nextAction = getNextAction(pot, user?.email);
+          const activeCycle = pot.cycles[activeIndex];
+          const totalFunded = activeCycle?.totalUsdcBase ?? 0n;
+          const rentAmount = pot.params.rentAmount;
+          const pct =
+            rentAmount > 0n
+              ? Math.min(100, Number((totalFunded * 100n) / rentAmount))
+              : 0;
+
+          const windowState = activeCycle
+            ? getCycleWindowState({
+                dueDate: activeCycle.dueDate,
+                grace: Number(pot.params.grace),
+                cancelWindow: Number(pot.params.cancelWindow),
+                refundAfter: Number(pot.params.refundAfter),
+                fundedAt: activeCycle.fundedAt,
+                nowChainTime: chainTime,
+              })
+            : null;
+
+          const isFullyFunded = totalFunded >= rentAmount;
+          const nextAction = getActionCta(pot, address, chainTime);
+
+          const statusLabel =
+            pot.potStatus === "Draft"
+              ? "Waiting for joins"
+              : pot.potStatus === "Completed"
+              ? "Completed"
+              : activeCycle?.status === "Failed"
+              ? "Cycle failed"
+              : isFullyFunded
+              ? "Funded"
+              : "Funding";
 
           const statusPillClass =
-            pot.cycleStatus === "Released" || pot.cycleStatus === "Funded"
+            pot.potStatus === "Completed" || isFullyFunded
               ? "pill pill-green"
-              : pot.status === "Draft"
+              : activeCycle?.status === "Failed"
+              ? "pill pill-error"
+              : pot.potStatus === "Draft"
               ? "pill"
               : "pill pill-accent";
 
-          const statusLabel =
-            pot.status === "Draft"
-              ? "Waiting for joins"
-              : pot.cycleStatus === "Open"
-              ? "Funding"
-              : pot.cycleStatus;
+          const countdownText = activeCycle
+            ? activeCycle.status === "Released"
+              ? "Released"
+              : activeCycle.status === "Failed"
+              ? "Refunds open"
+              : windowState?.isDue
+              ? isFullyFunded
+                ? "Due now (release ready)"
+                : windowState.isRefundReady
+                ? "Past refund deadline"
+                : "Due (awaiting funding)"
+              : `Next release in ${formatCountdownSeconds(
+                  activeCycle.dueDate,
+                  chainTime
+                )}`
+            : "Completed";
 
           return (
             <article key={pot.id} className="entry">
@@ -214,7 +297,7 @@ function DashboardContent() {
                   </div>
                   <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                     <span className={statusPillClass}>{statusLabel}</span>
-                    {pot.lateFlag && (
+                    {windowState?.isLate && (
                       <span className="pill pill-error">Late after grace</span>
                     )}
                   </div>
@@ -223,11 +306,12 @@ function DashboardContent() {
                 <div className="flex flex-col gap-2">
                   <div className="flex items-baseline justify-between gap-3">
                     <span className="num text-base font-medium text-[var(--color-ink)]">
-                      {formatInr(totalFunded)} of {formatInr(pot.rentInr)}
+                      {formatInrFromUsdcBase(totalFunded)} of{" "}
+                      {formatInrFromUsdcBase(rentAmount)}
                     </span>
                     <span className="num text-xs text-[var(--color-muted)]">
-                      {formatUsdc(inrToUsdc(totalFunded))} of{" "}
-                      {formatUsdc(inrToUsdc(pot.rentInr))}
+                      {formatUsdcBase(totalFunded)} of{" "}
+                      {formatUsdcBase(rentAmount)}
                     </span>
                   </div>
                   <div
@@ -255,15 +339,15 @@ function DashboardContent() {
                 <div className="ruled text-xs text-[var(--color-muted)]">
                   <div className="py-2.5 flex items-center justify-between gap-3">
                     <span>
-                      Cycle {pot.cycleNumber} of {pot.totalCycles}
+                      Cycle {activeIndex + 1} of {String(pot.params.cycles)}
                     </span>
                     <span className="inline-flex items-center gap-1 num text-[var(--color-ink-2)]">
                       <Clock size={13} aria-hidden="true" />
-                      <span>{pot.countdownLabel}</span>
+                      <span>{countdownText}</span>
                     </span>
                   </div>
                   <div className="py-2.5 flex items-center justify-between gap-3">
-                    <span>Landlord: {pot.landlordName}</span>
+                    <span>Landlord: {pot.landlordDisplayName}</span>
                     <span className="num">{NETWORK_FEE_TEXT}</span>
                   </div>
                 </div>
@@ -300,7 +384,7 @@ function DashboardContent() {
         </div>
 
         <div className="ruled">
-          {receipts.slice(0, 4).map((receipt) => (
+          {receipts.slice(0, 5).map((receipt) => (
             <Link
               key={receipt.id}
               href={`/receipts/${receipt.id}`}
@@ -317,15 +401,15 @@ function DashboardContent() {
                     {receipt.potName}
                   </div>
                   <div className="text-xs text-[var(--color-muted)]">
-                    <span className="num">{receipt.receiptNumber}</span>{" "}
-                    <span>Cycle {receipt.cycleNumber}</span>
+                    <span className="num">Receipt #{String(receipt.receiptId)}</span>{" "}
+                    <span>Cycle {receipt.cycle + 1}</span>
                   </div>
                 </div>
               </div>
 
               <div className="text-right shrink-0">
                 <div className="num text-sm font-medium text-[var(--color-ink)]">
-                  {formatInr(receipt.amountInr)}
+                  {formatInrFromUsdcBase(receipt.amount)}
                 </div>
                 <div className="text-xs text-[var(--color-muted)]">
                   {receipt.late ? "Late flag" : "On time"}

@@ -2,22 +2,31 @@
 
 import React, { useState } from "react";
 import { CheckCircle2, Loader2, ShieldCheck, X } from "lucide-react";
+import { encodeFunctionData, parseAbi } from "viem";
 import { useAuth } from "@/lib/auth/useAuth";
+import { getDeploymentConfig } from "@/lib/deployments";
 import { mapContractError } from "@/lib/errors";
-import type { RentPotMock } from "@/lib/mock-data";
+import type { RentPotRecord } from "@/lib/mock-data";
 import { usePotStore } from "@/lib/pot-store";
 import {
-  formatInr,
-  formatUsdc,
+  formatInrFromUsdcBase,
+  formatUsdcBase,
   INR_PER_USDC,
-  inrToUsdc,
+  inrToUsdcBase,
   NETWORK_FEE_TEXT,
+  usdcBaseToInr,
 } from "@/lib/rate";
+import { FaucetButton } from "./FaucetButton";
+
+const BATCH_SIGS = parseAbi([
+  "function approve(address spender, uint256 amount) returns (bool)",
+  "function contribute(uint256 amount)",
+]);
 
 interface PaySheetContentProps {
-  pot: RentPotMock;
+  pot: RentPotRecord;
   onClose?: () => void;
-  onSuccess?: (txRef: string, paidInr: number) => void;
+  onSuccess?: (txHash: `0x${string}`, paidUsdcBase: bigint) => void;
 }
 
 export function PaySheetContent({
@@ -25,41 +34,58 @@ export function PaySheetContent({
   onClose,
   onSuccess,
 }: PaySheetContentProps) {
-  const { user, signIn, sendTx } = useAuth();
+  const { user, address, signIn, sendTx } = useAuth();
   const { contributeToPot } = usePotStore();
 
-  const currentMember = user
-    ? pot.members.find(
+  const currentCycle = pot.cycles[pot.settledCycles] ?? pot.cycles[0];
+  const currentMember = address
+    ? pot.members.find((m) => m.address.toLowerCase() === address.toLowerCase())
+    : pot.members.find(
         (m) =>
-          m.email.toLowerCase() === user.email.toLowerCase() || m.id === user.id
-      )
-    : pot.members.find((m) => m.contributedInr < m.shareInr);
+          (currentCycle?.contributedByAddress[m.address] ?? 0n) <
+          m.shareUsdcBase
+      );
 
-  const fallbackSlot = pot.members.find((m) => m.contributedInr < m.shareInr);
-  const activeMember = currentMember ?? fallbackSlot ?? pot.members[0];
-  const remainingShareInr = Math.max(
-    0,
-    activeMember.shareInr - activeMember.contributedInr
-  );
+  const activeMember =
+    currentMember ??
+    pot.members.find(
+      (m) =>
+        (currentCycle?.contributedByAddress[m.address] ?? 0n) < m.shareUsdcBase
+    ) ??
+    pot.members[0];
 
-  const [amountInput, setAmountInput] = useState(
-    String(remainingShareInr > 0 ? remainingShareInr : activeMember.shareInr)
+  const alreadyContributedBase =
+    currentCycle?.contributedByAddress[activeMember.address] ?? 0n;
+  const remainingShareBase =
+    activeMember.shareUsdcBase > alreadyContributedBase
+      ? activeMember.shareUsdcBase - alreadyContributedBase
+      : 0n;
+
+  const [amountInrInput, setAmountInrInput] = useState(() =>
+    remainingShareBase > 0n
+      ? String(Math.round(usdcBaseToInr(remainingShareBase)))
+      : "0"
   );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [paidResult, setPaidResult] = useState<{
-    txRef: string;
-    amountInr: number;
+    txHash: `0x${string}`;
+    amountUsdcBase: bigint;
   } | null>(null);
 
-  const parsedAmount = Number(amountInput);
+  const parsedInr = Number(amountInrInput);
+  // If the input matches the rounded full remaining INR, send exact remainingShareBase to avoid losing dust.
+  const fullRemainingInr = Math.round(usdcBaseToInr(remainingShareBase));
+  const amountUsdcBase =
+    parsedInr === fullRemainingInr && remainingShareBase > 0n
+      ? remainingShareBase
+      : inrToUsdcBase(amountInrInput);
+
   const isValidAmount =
-    Number.isFinite(parsedAmount) &&
-    parsedAmount > 0 &&
-    parsedAmount <= remainingShareInr;
+    amountUsdcBase > 0n && amountUsdcBase <= remainingShareBase;
 
   function handleAmountChange(value: string) {
-    setAmountInput(value);
+    setAmountInrInput(value);
     const num = Number(value);
     if (!value.trim()) {
       setErrorMsg("Enter an amount in rupees.");
@@ -69,9 +95,13 @@ export function PaySheetContent({
       setErrorMsg("Enter a positive amount in rupees.");
       return;
     }
-    if (num > remainingShareInr) {
+    const candidateBase =
+      num === fullRemainingInr && remainingShareBase > 0n
+        ? remainingShareBase
+        : inrToUsdcBase(num);
+    if (candidateBase > remainingShareBase) {
       setErrorMsg(
-        mapContractError("ShareExceeded", { shareInr: remainingShareInr })
+        mapContractError("ShareExceeded", { shareUsdcBase: remainingShareBase })
       );
       return;
     }
@@ -80,13 +110,13 @@ export function PaySheetContent({
 
   async function handleConfirm(e: React.FormEvent) {
     e.preventDefault();
-    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+    if (amountUsdcBase <= 0n) {
       setErrorMsg("Enter a positive amount in rupees.");
       return;
     }
-    if (parsedAmount > remainingShareInr) {
+    if (amountUsdcBase > remainingShareBase) {
       setErrorMsg(
-        mapContractError("ShareExceeded", { shareInr: remainingShareInr })
+        mapContractError("ShareExceeded", { shareUsdcBase: remainingShareBase })
       );
       return;
     }
@@ -95,19 +125,46 @@ export function PaySheetContent({
     setIsSubmitting(true);
 
     try {
-      const actingUser =
-        user ?? (await signIn("isha@potpay.example", "roommate"));
-      const txResult = await sendTx({
-        label: `Contribute ${formatInr(parsedAmount)} to ${pot.name}`,
-        amountInr: parsedAmount,
+      let actingUser = user;
+      let actingAddr = address;
+      if (!actingUser || !actingAddr) {
+        actingUser = await signIn(activeMember.email, "roommate");
+        actingAddr = activeMember.address;
+      }
+
+      const deployment = getDeploymentConfig();
+      const approveData = encodeFunctionData({
+        abi: BATCH_SIGS,
+        functionName: "approve",
+        args: [pot.potAddress, amountUsdcBase],
       });
-      contributeToPot(pot.id, actingUser, parsedAmount);
-      setPaidResult({ txRef: txResult.txRef, amountInr: parsedAmount });
-      onSuccess?.(txResult.txRef, parsedAmount);
+      const contributeData = encodeFunctionData({
+        abi: BATCH_SIGS,
+        functionName: "contribute",
+        args: [amountUsdcBase],
+      });
+
+      // Single batched confirmation: approve mUSDC + contribute
+      const txHash = await sendTx([
+        {
+          to: deployment.mockUsdc,
+          data: approveData,
+          label: "Approve mUSDC spend",
+        },
+        {
+          to: pot.potAddress,
+          data: contributeData,
+          label: `Contribute ${formatInrFromUsdcBase(amountUsdcBase)}`,
+        },
+      ]);
+
+      contributeToPot(pot.id, actingUser, actingAddr, amountUsdcBase);
+      setPaidResult({ txHash, amountUsdcBase });
+      onSuccess?.(txHash, amountUsdcBase);
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : "Could not process contribution.";
-      setErrorMsg(msg);
+      setErrorMsg(
+        err instanceof Error ? err.message : "Could not process contribution."
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -137,17 +194,25 @@ export function PaySheetContent({
           <div className="py-3 flex items-center justify-between gap-4">
             <span className="text-sm text-[var(--color-muted)]">Amount added</span>
             <span className="num text-base font-medium">
-              {formatInr(paidResult.amountInr)}
+              {formatInrFromUsdcBase(paidResult.amountUsdcBase)}
+            </span>
+          </div>
+          <div className="py-3 flex items-center justify-between gap-4">
+            <span className="text-sm text-[var(--color-muted)]">Batched calls</span>
+            <span className="text-xs text-[var(--color-ink-2)]">
+              approve + contribute (1 confirm)
             </span>
           </div>
           <div className="py-3 flex items-center justify-between gap-4">
             <span className="text-sm text-[var(--color-muted)]">Network fee</span>
-            <span className="num text-sm">{formatInr(0)}</span>
+            <span className="num text-sm text-[var(--color-green)]">
+              {NETWORK_FEE_TEXT}
+            </span>
           </div>
           <div className="py-3 flex items-center justify-between gap-4">
-            <span className="text-sm text-[var(--color-muted)]">Reference</span>
-            <span className="num text-xs text-[var(--color-ink-2)]">
-              {paidResult.txRef}
+            <span className="text-sm text-[var(--color-muted)]">Tx hash</span>
+            <span className="num text-xs text-[var(--color-ink-2)] truncate max-w-[180px]">
+              {paidResult.txHash}
             </span>
           </div>
         </div>
@@ -173,7 +238,7 @@ export function PaySheetContent({
             Pay rent share
           </h2>
           <p className="text-sm opacity-85 mt-1">
-            {pot.name}, Cycle {pot.cycleNumber} of {pot.totalCycles}
+            {pot.name}, Cycle {pot.settledCycles + 1} of {String(pot.params.cycles)}
           </p>
         </div>
         {onClose && (
@@ -189,12 +254,16 @@ export function PaySheetContent({
       </div>
 
       <div className="p-6 flex flex-col gap-5">
-        {remainingShareInr === 0 ? (
+        <div className="p-3 rounded-[var(--radius-pill)] bg-[var(--color-paper)] border border-[var(--color-rule)]">
+          <FaucetButton compact />
+        </div>
+
+        {remainingShareBase === 0n ? (
           <div className="ruled">
             <div className="py-3 text-sm text-[var(--color-ink-2)]">
               Your full share of{" "}
               <span className="num font-medium">
-                {formatInr(activeMember.shareInr)}
+                {formatInrFromUsdcBase(activeMember.shareUsdcBase)}
               </span>{" "}
               is already funded for this cycle.
             </div>
@@ -206,7 +275,8 @@ export function PaySheetContent({
               data-invalid={errorMsg ? "true" : "false"}
             >
               <label htmlFor="pay-amount-inr" className="field-label">
-                Amount in rupees (remaining {formatInr(remainingShareInr)})
+                Amount in rupees (remaining{" "}
+                {formatInrFromUsdcBase(remainingShareBase)})
               </label>
               <input
                 id="pay-amount-inr"
@@ -215,7 +285,7 @@ export function PaySheetContent({
                 inputMode="numeric"
                 min={1}
                 step={1}
-                value={amountInput}
+                value={amountInrInput}
                 onChange={(e) => handleAmountChange(e.target.value)}
                 aria-invalid={errorMsg ? "true" : "false"}
                 aria-describedby="pay-amount-helper"
@@ -229,9 +299,7 @@ export function PaySheetContent({
             >
               {errorMsg
                 ? errorMsg
-                : `Settles as ${formatUsdc(
-                    inrToUsdc(Number.isFinite(parsedAmount) ? parsedAmount : 0)
-                  )} (demo rate ₹${INR_PER_USDC} per USDC).`}
+                : `Settles ${formatUsdcBase(amountUsdcBase)} at ₹${INR_PER_USDC} per USDC.`}
             </p>
           </div>
         )}
@@ -240,7 +308,7 @@ export function PaySheetContent({
           <div className="py-3 flex items-center justify-between gap-4">
             <span className="text-sm text-[var(--color-muted)]">Landlord</span>
             <span className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--color-ink)]">
-              <span>{pot.landlordName}</span>
+              <span>{pot.landlordDisplayName}</span>
               {pot.landlordEmailVerified && (
                 <span
                   className="pill pill-green"
@@ -255,19 +323,19 @@ export function PaySheetContent({
 
           <div className="py-3 flex items-center justify-between gap-4">
             <span className="text-sm text-[var(--color-muted)]">
-              Contribution
+              Batched action
             </span>
-            <span className="num text-sm">
-              {formatInr(Number.isFinite(parsedAmount) ? parsedAmount : 0)}
+            <span className="text-xs text-[var(--color-ink-2)]">
+              Approve mUSDC + Contribute
             </span>
           </div>
 
           <div className="py-3 flex items-center justify-between gap-4">
             <span className="text-sm text-[var(--color-muted)]">
-              Network fee
+              {NETWORK_FEE_TEXT}
             </span>
             <span className="num text-sm font-medium text-[var(--color-green)]">
-              {NETWORK_FEE_TEXT}
+              ₹0 (Sponsored)
             </span>
           </div>
 
@@ -276,25 +344,24 @@ export function PaySheetContent({
               Total charged today
             </span>
             <span className="num text-lg font-medium text-[var(--color-ink)]">
-              {formatInr(Number.isFinite(parsedAmount) ? parsedAmount : 0)}
+              {formatInrFromUsdcBase(amountUsdcBase)}
             </span>
           </div>
         </div>
 
         <button
           type="submit"
-          disabled={isSubmitting || remainingShareInr === 0 || !isValidAmount}
+          disabled={isSubmitting || remainingShareBase === 0n || !isValidAmount}
           className="btn btn-primary whitespace-nowrap w-full"
         >
           {isSubmitting ? (
             <>
               <Loader2 size={18} className="animate-spin" aria-hidden="true" />
-              <span>Confirming payment</span>
+              <span>Confirming batched payment</span>
             </>
           ) : (
             <span>
-              Confirm and pay{" "}
-              {formatInr(Number.isFinite(parsedAmount) ? parsedAmount : 0)}
+              Confirm and pay {formatInrFromUsdcBase(amountUsdcBase)}
             </span>
           )}
         </button>
