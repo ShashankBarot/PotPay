@@ -78,6 +78,7 @@ contract RentPot is ReentrancyGuard {
     error MemberAlreadyJoined();
     error MemberLimitReached();
     error LandlordIsMember();
+    error LandlordAlreadyClaimed();
     error PotNotActive();
     error PotNotDraft();
     error InvalidCycle();
@@ -153,7 +154,20 @@ contract RentPot is ReentrancyGuard {
             emit PotActivated(memberCount, landlord);
         }
     }
-    function claimLandlord(bytes32 code) external {}
+    function claimLandlord(bytes32 code) external {
+        if (potStatus != PotStatus.Draft) revert PotNotDraft();
+        if (landlord != address(0)) revert LandlordAlreadyClaimed();
+        if (keccak256(abi.encodePacked(code)) != landlordCodeHash) revert InvalidInviteCode();
+        if (isMember[msg.sender]) revert LandlordIsMember();
+
+        landlord = msg.sender;
+        emit LandlordClaimed(msg.sender);
+
+        if (memberCount == memberTarget) {
+            potStatus = PotStatus.Active;
+            emit PotActivated(memberCount, landlord);
+        }
+    }
     /// @dev Revert with CycleExpired when block.timestamp > dueDate + refundAfter.
     function contribute(uint256 amount) external nonReentrant {}
     function withdraw(uint256 amount) external nonReentrant {}

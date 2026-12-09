@@ -16,6 +16,8 @@ contract RentPotJoinTest {
     address private constant ROOMMATE_ONE = address(0xB0B);
     address private constant ROOMMATE_TWO = address(0xB0C);
     address private constant ROOMMATE_THREE = address(0xB0D);
+    address private constant LANDLORD = address(0xD00D);
+    address private constant OTHER_LANDLORD = address(0xD00E);
     bytes32 private constant JOIN_CODE = bytes32(uint256(0x1234));
     bytes32 private constant LANDLORD_CODE = bytes32(uint256(0x5678));
 
@@ -88,5 +90,63 @@ contract RentPotJoinTest {
         vm.expectRevert(RentPot.MemberLimitReached.selector);
         vm.prank(ROOMMATE_THREE);
         pot.join(JOIN_CODE);
+    }
+
+    function testClaimLandlordRejectsWrongInviteCode() public {
+        vm.expectRevert(RentPot.InvalidInviteCode.selector);
+        vm.prank(LANDLORD);
+        pot.claimLandlord(bytes32(uint256(0x9999)));
+    }
+
+    function testClaimLandlordCanOnlyBeClaimedOnce() public {
+        vm.prank(LANDLORD);
+        pot.claimLandlord(LANDLORD_CODE);
+
+        vm.expectRevert(RentPot.LandlordAlreadyClaimed.selector);
+        vm.prank(OTHER_LANDLORD);
+        pot.claimLandlord(LANDLORD_CODE);
+    }
+
+    function testLandlordCannotJoinWhenLandlordClaimedFirst() public {
+        vm.prank(LANDLORD);
+        pot.claimLandlord(LANDLORD_CODE);
+
+        vm.expectRevert(RentPot.LandlordIsMember.selector);
+        vm.prank(LANDLORD);
+        pot.join(JOIN_CODE);
+    }
+
+    function testMemberCannotClaimLandlordWhenMemberJoinedFirst() public {
+        vm.prank(ROOMMATE_ONE);
+        pot.join(JOIN_CODE);
+
+        vm.expectRevert(RentPot.LandlordIsMember.selector);
+        vm.prank(ROOMMATE_ONE);
+        pot.claimLandlord(LANDLORD_CODE);
+    }
+
+    function testLandlordClaimActivatesPotWhenMemberTargetAlreadyFilled() public {
+        vm.prank(ROOMMATE_ONE);
+        pot.join(JOIN_CODE);
+        vm.prank(ROOMMATE_TWO);
+        pot.join(JOIN_CODE);
+
+        vm.prank(LANDLORD);
+        pot.claimLandlord(LANDLORD_CODE);
+
+        require(pot.potStatus() == RentPot.PotStatus.Active, "pot should activate");
+        require(pot.landlord() == LANDLORD, "landlord address");
+    }
+
+    function testJoinActivatesPotWhenLandlordClaimedFirst() public {
+        vm.prank(LANDLORD);
+        pot.claimLandlord(LANDLORD_CODE);
+        vm.prank(ROOMMATE_ONE);
+        pot.join(JOIN_CODE);
+        vm.prank(ROOMMATE_TWO);
+        pot.join(JOIN_CODE);
+
+        require(pot.potStatus() == RentPot.PotStatus.Active, "pot should activate");
+        require(pot.landlord() == LANDLORD, "landlord address");
     }
 }
