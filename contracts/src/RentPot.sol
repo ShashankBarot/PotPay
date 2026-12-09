@@ -16,6 +16,26 @@ contract RentPot is ReentrancyGuard {
     /// 3 Contribute, 4 Withdraw, 5 TriggerRelease, 6 ClaimRefund, 7 Wait.
     enum NextAction { None, JoinPot, ClaimLandlord, Contribute, Withdraw, TriggerRelease, ClaimRefund, Wait }
 
+    struct RentParams {
+        address token;
+        uint256 rentAmount;
+        uint256 cycles;
+        uint256 period;
+        uint256 firstDue;
+        uint256 grace;
+        uint256 cancelWindow;
+        uint256 refundAfter;
+        uint256 memberTarget;
+        bytes32 joinCodeHash;
+        bytes32 landlordCodeHash;
+        bytes32 landlordNameHash;
+        uint256 depositAmount;
+        address mediator;
+        uint256 claimWindow;
+        uint256 disputeWindow;
+        uint256 mediatorTimeout;
+    }
+
     IERC20 public token;
     uint256 public rentAmount;
     uint256 public cycles;
@@ -27,6 +47,7 @@ contract RentPot is ReentrancyGuard {
     uint256 public memberTarget;
     bytes32 public joinCodeHash;
     bytes32 public landlordCodeHash;
+    bytes32 public landlordNameHash;
     address public landlord;
     uint256 public depositAmount;
     address public mediator;
@@ -83,9 +104,55 @@ contract RentPot is ReentrancyGuard {
     event Refunded(uint256 indexed cycle, address indexed member, uint256 amount);
     event PotCompleted();
 
-    constructor() {}
+    constructor(address creator, RentParams memory params) {
+        if (
+            creator == address(0) || params.token == address(0) || params.rentAmount == 0
+                || params.cycles == 0 || params.period == 0 || params.memberTarget == 0
+        ) revert InvalidConfiguration();
 
-    function join(bytes32 code) external {}
+        token = IERC20(params.token);
+        rentAmount = params.rentAmount;
+        cycles = params.cycles;
+        period = params.period;
+        firstDue = params.firstDue;
+        grace = params.grace;
+        cancelWindow = params.cancelWindow;
+        refundAfter = params.refundAfter;
+        memberTarget = params.memberTarget;
+        joinCodeHash = params.joinCodeHash;
+        landlordCodeHash = params.landlordCodeHash;
+        landlordNameHash = params.landlordNameHash;
+        depositAmount = params.depositAmount;
+        mediator = params.mediator;
+        claimWindow = params.claimWindow;
+        disputeWindow = params.disputeWindow;
+        mediatorTimeout = params.mediatorTimeout;
+
+        members.push(creator);
+        isMember[creator] = true;
+        memberIndex[creator] = 1;
+        memberCount = 1;
+        emit MemberJoined(creator, 1);
+    }
+
+    function join(bytes32 code) external {
+        if (potStatus != PotStatus.Draft) revert PotNotDraft();
+        if (keccak256(abi.encodePacked(code)) != joinCodeHash) revert InvalidInviteCode();
+        if (isMember[msg.sender]) revert MemberAlreadyJoined();
+        if (msg.sender == landlord) revert LandlordIsMember();
+        if (memberCount >= memberTarget) revert MemberLimitReached();
+
+        members.push(msg.sender);
+        isMember[msg.sender] = true;
+        memberIndex[msg.sender] = memberCount + 1;
+        memberCount += 1;
+        emit MemberJoined(msg.sender, memberCount);
+
+        if (memberCount == memberTarget && landlord != address(0)) {
+            potStatus = PotStatus.Active;
+            emit PotActivated(memberCount, landlord);
+        }
+    }
     function claimLandlord(bytes32 code) external {}
     /// @dev Revert with CycleExpired when block.timestamp > dueDate + refundAfter.
     function contribute(uint256 amount) external nonReentrant {}

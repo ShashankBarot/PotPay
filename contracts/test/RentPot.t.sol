@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {RentPot} from "../src/RentPot.sol";
+
+interface Vm {
+    function warp(uint256 timestamp) external;
+    function prank(address sender) external;
+    function expectRevert(bytes4 revertData) external;
+}
+
+contract RentPotJoinTest {
+    Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+
+    address private constant CREATOR = address(0xA11CE);
+    address private constant ROOMMATE_ONE = address(0xB0B);
+    address private constant ROOMMATE_TWO = address(0xB0C);
+    address private constant ROOMMATE_THREE = address(0xB0D);
+    bytes32 private constant JOIN_CODE = bytes32(uint256(0x1234));
+    bytes32 private constant LANDLORD_CODE = bytes32(uint256(0x5678));
+
+    RentPot private pot;
+
+    function setUp() public {
+        vm.warp(1_800_000_000);
+        RentPot.RentParams memory params;
+        params.token = address(0xF00D);
+        params.rentAmount = 10_000_000;
+        params.cycles = 3;
+        params.period = 30 days;
+        params.firstDue = block.timestamp + 7 days;
+        params.grace = 1 days;
+        params.cancelWindow = 1 days;
+        params.refundAfter = 7 days;
+        params.memberTarget = 3;
+        params.joinCodeHash = keccak256(abi.encodePacked(JOIN_CODE));
+        params.landlordCodeHash = keccak256(abi.encodePacked(LANDLORD_CODE));
+        params.depositAmount = 5_000_000;
+        params.mediator = address(0xCAFE);
+        params.claimWindow = 30 days;
+        params.disputeWindow = 7 days;
+        params.mediatorTimeout = 14 days;
+
+        pot = new RentPot(CREATOR, params);
+    }
+
+    function testCreatorIsAutomaticallyMemberOne() public view {
+        require(pot.memberCount() == 1, "creator count");
+        require(pot.memberTarget() == 3, "member target");
+        require(pot.members(0) == CREATOR, "creator index");
+        require(pot.isMember(CREATOR), "creator membership");
+        require(pot.memberIndex(CREATOR) == 1, "creator member index");
+    }
+
+    function testJoinAllowsSharedInviteForDifferentMembers() public {
+        vm.prank(ROOMMATE_ONE);
+        pot.join(JOIN_CODE);
+        vm.prank(ROOMMATE_TWO);
+        pot.join(JOIN_CODE);
+
+        require(pot.memberCount() == 3, "member count");
+        require(pot.members(1) == ROOMMATE_ONE, "first roommate index");
+        require(pot.members(2) == ROOMMATE_TWO, "second roommate index");
+        require(pot.memberIndex(ROOMMATE_TWO) == 3, "one-based index");
+    }
+
+    function testJoinRejectsWrongInviteCode() public {
+        vm.expectRevert(RentPot.InvalidInviteCode.selector);
+        vm.prank(ROOMMATE_ONE);
+        pot.join(bytes32(uint256(0x9999)));
+    }
+
+    function testJoinRejectsReusedInviteForSameAddress() public {
+        vm.prank(ROOMMATE_ONE);
+        pot.join(JOIN_CODE);
+
+        vm.expectRevert(RentPot.MemberAlreadyJoined.selector);
+        vm.prank(ROOMMATE_ONE);
+        pot.join(JOIN_CODE);
+    }
+
+    function testJoinRejectsWhenAllMemberSlotsAreFilled() public {
+        vm.prank(ROOMMATE_ONE);
+        pot.join(JOIN_CODE);
+        vm.prank(ROOMMATE_TWO);
+        pot.join(JOIN_CODE);
+
+        vm.expectRevert(RentPot.MemberLimitReached.selector);
+        vm.prank(ROOMMATE_THREE);
+        pot.join(JOIN_CODE);
+    }
+}

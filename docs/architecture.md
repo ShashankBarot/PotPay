@@ -559,6 +559,35 @@ This entry overrides earlier ambiguity in sections 3.4–3.6.
 #### RentPot interface
 
 ```solidity
+struct RentParams {
+    address token;
+    uint256 rentAmount;
+    uint256 cycles;
+    uint256 period;
+    uint256 firstDue;
+    uint256 grace;
+    uint256 cancelWindow;
+    uint256 refundAfter;
+    uint256 memberTarget;
+    bytes32 joinCodeHash;
+    bytes32 landlordCodeHash;
+    bytes32 landlordNameHash;
+    uint256 depositAmount;
+    address mediator;
+    uint256 claimWindow;
+    uint256 disputeWindow;
+    uint256 mediatorTimeout;
+}
+
+constructor(address creator, RentParams memory params);
+```
+
+The constructor initializes the configuration and automatically registers `creator` as member
+#1, included in `memberTarget`. The shared join code can be presented by different addresses
+until the target is full; a member cannot claim another slot. The landlord code is claimable
+once, and the landlord must not equal any member.
+
+```solidity
 join(bytes32 code) external;
 claimLandlord(bytes32 code) external;
 contribute(uint256 amount) external;
