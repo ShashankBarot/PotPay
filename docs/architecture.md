@@ -786,3 +786,11 @@ assertions require the pot token balance to equal non-Released cycle totals minu
 refunds; all member shares to sum to rent; each member's withdrawals plus refunds plus
 remaining contribution to be no greater than their successful contributions; and the
 landlord's balance to equal rent times the number of Released cycles.
+
+### 9 December 2026 — Test deployment script
+
+`contracts/script/Deploy.s.sol` reads `DEPLOYER_PRIVATE_KEY` from the process environment,
+deploys `MockUSDC` followed by `PotFactory(token)`, and writes only the resulting addresses
+to `contracts/deployments.json`. `contracts/README.md` documents local Anvil use and the
+fresh throwaway key requirement for Base Sepolia. The script was not run against Base
+Sepolia. The repository root README is outside the requested `contracts/` and `docs/` scope.
