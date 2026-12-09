@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {RentPot} from "../src/RentPot.sol";
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 
 interface Vm {
     struct Log {
@@ -16,6 +17,14 @@ interface Vm {
     function expectEmit(bool checkTopic1, bool checkTopic2, bool checkTopic3, bool checkData, address emitter) external;
     function recordLogs() external;
     function getRecordedLogs() external returns (Log[] memory entries);
+}
+
+contract RentPotTestToken is ERC20 {
+    constructor() ERC20("Test USD Coin", "tUSDC") {}
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
 }
 
 contract RentPotJoinTest {
@@ -33,15 +42,18 @@ contract RentPotJoinTest {
     event MemberJoined(address indexed member, uint256 memberIndex);
     event LandlordClaimed(address indexed landlord);
     event PotActivated(uint256 memberCount, address indexed landlord);
+    event Contributed(uint256 indexed cycle, address indexed member, uint256 amount, uint256 cycleTotal);
 
     RentPot private pot;
+    RentPotTestToken private token;
     uint256 private creatorJoinedEventCount;
     bool private creatorJoinedEventFieldsCorrect;
 
     function setUp() public {
         vm.warp(1_800_000_000);
         RentPot.RentParams memory params;
-        params.token = address(0xF00D);
+        token = new RentPotTestToken();
+        params.token = address(token);
         params.rentAmount = 10_000_000;
         params.cycles = 3;
         params.period = 30 days;
@@ -209,6 +221,150 @@ contract RentPotJoinTest {
 
         require(pot.potStatus() == RentPot.PotStatus.Active, "pot should activate");
         require(pot.landlord() == LANDLORD, "landlord address");
+    }
+
+    function testContributeRequiresMembership() public {
+        _activatePot();
+        _mintAndApprove(ROOMMATE_THREE, 1);
+
+        vm.expectRevert(RentPot.NotMember.selector);
+        vm.prank(ROOMMATE_THREE);
+        pot.contribute(1);
+    }
+
+    function testContributeRequiresActivePot() public {
+        vm.prank(ROOMMATE_ONE);
+        pot.join(JOIN_CODE);
+        _mintAndApprove(ROOMMATE_ONE, 1);
+
+        vm.expectRevert(RentPot.PotNotActive.selector);
+        vm.prank(ROOMMATE_ONE);
+        pot.contribute(1);
+    }
+
+    function testContributeRejectsZeroAmount() public {
+        _activatePot();
+        vm.expectRevert(RentPot.InvalidAmount.selector);
+        vm.prank(ROOMMATE_ONE);
+        pot.contribute(0);
+    }
+
+    function testContributeRejectsAmountAboveMemberShare() public {
+        _activatePot();
+        uint256 roommateShare = pot.rentAmount() / pot.memberTarget();
+        _mintAndApprove(ROOMMATE_ONE, roommateShare + 1);
+
+        vm.expectRevert(RentPot.ShareExceeded.selector);
+        vm.prank(ROOMMATE_ONE);
+        pot.contribute(roommateShare + 1);
+    }
+
+    function testContributeRejectsAmountAboveRemainingShare() public {
+        _activatePot();
+        uint256 roommateShare = pot.rentAmount() / pot.memberTarget();
+        _mintAndApprove(ROOMMATE_ONE, roommateShare);
+        vm.prank(ROOMMATE_ONE);
+        pot.contribute(roommateShare - 1);
+
+        vm.expectRevert(RentPot.ShareExceeded.selector);
+        vm.prank(ROOMMATE_ONE);
+        pot.contribute(2);
+    }
+
+    function testContributeStoresCurrentCycleAndTransfersTokens() public {
+        _activatePot();
+        _mintAndApprove(ROOMMATE_ONE, 2_000_000);
+
+        vm.expectEmit(true, true, false, true, address(pot));
+        emit Contributed(0, ROOMMATE_ONE, 2_000_000, 2_000_000);
+        vm.prank(ROOMMATE_ONE);
+        pot.contribute(2_000_000);
+
+        require(pot.contributed(0, ROOMMATE_ONE) == 2_000_000, "cycle zero contribution");
+        require(pot.contributed(1, ROOMMATE_ONE) == 0, "no prepayment to cycle one");
+        require(pot.cycleTotal(0) == 2_000_000, "cycle total");
+        require(token.balanceOf(address(pot)) == 2_000_000, "pot token balance");
+    }
+
+    function testCreatorShareIncludesDivisionRemainder() public {
+        _activatePot();
+        uint256 creatorShare = pot.rentAmount() / pot.memberTarget() + pot.rentAmount() % pot.memberTarget();
+        _mintAndApprove(CREATOR, creatorShare);
+
+        vm.prank(CREATOR);
+        pot.contribute(creatorShare);
+
+        require(pot.contributed(0, CREATOR) == creatorShare, "creator remainder included");
+    }
+
+    function testContributeWorksOneSecondBeforeRefundCutoff() public {
+        _activatePot();
+        _mintAndApprove(ROOMMATE_ONE, 1);
+        uint256 cutoff = pot.firstDue() + pot.refundAfter();
+        vm.warp(cutoff - 1);
+
+        vm.prank(ROOMMATE_ONE);
+        pot.contribute(1);
+
+        require(pot.contributed(0, ROOMMATE_ONE) == 1, "one second before cutoff");
+    }
+
+    function testContributeWorksAtRefundCutoff() public {
+        _activatePot();
+        _mintAndApprove(ROOMMATE_ONE, 1);
+        uint256 cutoff = pot.firstDue() + pot.refundAfter();
+        vm.warp(cutoff);
+
+        vm.prank(ROOMMATE_ONE);
+        pot.contribute(1);
+
+        require(pot.contributed(0, ROOMMATE_ONE) == 1, "at cutoff");
+    }
+
+    function testContributeRevertsOneSecondAfterRefundCutoff() public {
+        _activatePot();
+        _mintAndApprove(ROOMMATE_ONE, 1);
+        uint256 cutoff = pot.firstDue() + pot.refundAfter();
+        vm.warp(cutoff + 1);
+
+        vm.expectRevert(RentPot.CycleExpired.selector);
+        vm.prank(ROOMMATE_ONE);
+        pot.contribute(1);
+    }
+
+    function testLastContributionRecordsFundedAt() public {
+        _activatePot();
+        uint256 creatorShare = pot.rentAmount() / 3 + pot.rentAmount() % 3;
+        uint256 roommateShare = pot.rentAmount() / 3;
+        _mintAndApprove(CREATOR, creatorShare);
+        _mintAndApprove(ROOMMATE_ONE, roommateShare);
+        _mintAndApprove(ROOMMATE_TWO, roommateShare);
+
+        vm.prank(CREATOR);
+        pot.contribute(creatorShare);
+        vm.prank(ROOMMATE_ONE);
+        pot.contribute(roommateShare);
+        uint256 lastShareTime = block.timestamp;
+        vm.prank(ROOMMATE_TWO);
+        pot.contribute(roommateShare);
+
+        require(pot.cycleTotal(0) == pot.rentAmount(), "fully funded");
+        require(pot.fundedAt(0) == lastShareTime, "funded timestamp");
+    }
+
+    function _activatePot() private {
+        vm.prank(ROOMMATE_ONE);
+        pot.join(JOIN_CODE);
+        vm.prank(ROOMMATE_TWO);
+        pot.join(JOIN_CODE);
+        vm.prank(LANDLORD);
+        pot.claimLandlord(LANDLORD_CODE);
+    }
+
+    function _mintAndApprove(address member, uint256 amount) private {
+        token.mint(member, amount);
+        vm.prank(member);
+        token.approve(address(pot), amount);
     }
 
     function _countEvents(Vm.Log[] memory logs, address emitter, bytes32 topic) private pure returns (uint256 count) {

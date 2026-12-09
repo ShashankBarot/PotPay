@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
 /// @notice Rent funding pot. Function bodies are intentionally unimplemented.
@@ -9,6 +10,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 /// cycleTotal[k] - cycleRefundedTotal[k] for every non-Released cycle;
 /// Released cycles are excluded because their funds were paid to the landlord.
 contract RentPot is ReentrancyGuard {
+    using SafeERC20 for IERC20;
     enum PotStatus { Draft, Active, Completed }
     enum CycleStatus { Open, Released, Failed }
 
@@ -186,7 +188,28 @@ contract RentPot is ReentrancyGuard {
         }
     }
     /// @dev Revert with CycleExpired when block.timestamp > dueDate + refundAfter.
-    function contribute(uint256 amount) external nonReentrant {}
+    function contribute(uint256 amount) external nonReentrant {
+        if (!isMember[msg.sender]) revert NotMember();
+        if (potStatus != PotStatus.Active) revert PotNotActive();
+        if (amount == 0) revert InvalidAmount();
+
+        uint256 cycle = settledCycles;
+        if (cycle >= cycles || cycleStatus[cycle] != CycleStatus.Open) revert WrongCycle();
+        uint256 dueDate = firstDue + cycle * period;
+        if (block.timestamp > dueDate + refundAfter) revert CycleExpired();
+
+        uint256 share = rentAmount / memberTarget;
+        if (memberIndex[msg.sender] == 1) share += rentAmount % memberTarget;
+        uint256 alreadyContributed = contributed[cycle][msg.sender];
+        if (amount > share - alreadyContributed) revert ShareExceeded();
+
+        contributed[cycle][msg.sender] = alreadyContributed + amount;
+        cycleTotal[cycle] += amount;
+        if (cycleTotal[cycle] == rentAmount) fundedAt[cycle] = block.timestamp;
+
+        token.safeTransferFrom(msg.sender, address(this), amount);
+        emit Contributed(cycle, msg.sender, amount, cycleTotal[cycle]);
+    }
     function withdraw(uint256 amount) external nonReentrant {}
     function release(uint256 cycle) external nonReentrant {}
     function markFailed(uint256 cycle) external {}
