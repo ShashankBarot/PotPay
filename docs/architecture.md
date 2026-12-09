@@ -552,4 +552,259 @@ device and network.
 
 ## 14. Overrides
 
-(none yet. Add dated entries here.)
+### 9 December 2026 — Final contract interfaces and settlement rules
+
+This entry overrides earlier ambiguity in sections 3.4–3.6.
+
+#### RentPot interface
+
+```solidity
+struct RentParams {
+    address token;
+    uint256 rentAmount;
+    uint256 cycles;
+    uint256 period;
+    uint256 firstDue;
+    uint256 grace;
+    uint256 cancelWindow;
+    uint256 refundAfter;
+    uint256 memberTarget;
+    bytes32 joinCodeHash;
+    bytes32 landlordCodeHash;
+    bytes32 landlordNameHash;
+    uint256 depositAmount;
+    address mediator;
+    uint256 claimWindow;
+    uint256 disputeWindow;
+    uint256 mediatorTimeout;
+}
+
+constructor(address creator, RentParams memory params);
+```
+
+The constructor initializes the configuration and automatically registers `creator` as member
+#1, included in `memberTarget`. The shared join code can be presented by different addresses
+until the target is full; a member cannot claim another slot. The landlord code is claimable
+once, and the landlord must not equal any member.
+
+`PotFactory.createRentPot` passes its caller as the constructor's `creator` argument
+(equivalent to `new RentPot(msg.sender, params)`). RentPot uses this explicit argument for
+creator membership and does not infer the creator itself.
+
+### 9 December 2026 — Off-chain metadata hashes
+
+Compute both hashes off-chain. `landlordNameHash = keccak256(abi.encodePacked(string name,
+bytes32 salt))`, using the exact UTF-8 name bytes followed by the 32-byte salt. `reasonHash` is
+`keccak256` of the deduction note's UTF-8 bytes. Only these hashes are stored on-chain; names,
+salts, and deduction notes remain off-chain.
+
+### 9 December 2026 — Factory lookup views
+
+`PotFactory` exposes `escrowOf(address pot) public view returns (address)`,
+`potCount() external view returns (uint256)`, and
+`potAt(uint256 index) external view returns (address)`. `potAt` reverts with
+`InvalidPotIndex` when `index >= potCount()`.
+
+### 9 December 2026 — Factory deployment and discovery
+
+`PotFactory` receives one allowed token address in its constructor. Creation accepts
+`RentPot.RentParams` and reverts if `params.token` differs from that address; it deploys
+`RentPot(msg.sender, params)` and then `DepositEscrow(pot)`. It emits `PotCreated`, records
+the pot in `potsOf(creator)` and `allPots()`, and does not use a RentPot registration
+callback. User pot discovery is by scanning `allPots()` and checking `isMember` or `landlord`.
+
+Constructor validation uses custom errors and requires: nonzero creator and token;
+`memberTarget >= 2`; nonzero `joinCodeHash` and `landlordCodeHash`; `rentAmount > 0`;
+`cycles >= 1`; `period > 0`; `firstDue > block.timestamp`; `refundAfter > grace`; and
+`cancelWindow < period`. It also requires a nonzero mediator distinct from the creator, and
+nonzero `claimWindow`, `disputeWindow`, and `mediatorTimeout`. The mediator cannot claim a
+roommate or landlord invite. The live-demo timer values (`period = 120`, `grace = 30`,
+`cancelWindow = 30`, `refundAfter = 60`) satisfy the timer constraints.
+
+```solidity
+join(bytes32 code) external;
+claimLandlord(bytes32 code) external;
+contribute(uint256 amount) external;
+withdraw(uint256 amount) external;
+release(uint256 cycle) external;
+markFailed(uint256 cycle) external;
+claimRefund(uint256 cycle) external;
+
+cycleInfo(uint256 cycle) external view returns (
+    uint256 dueDate, uint256 total, uint256 fundedAt, CycleStatus status
+);
+memberStatus(address account) external view returns (
+    bool joined, uint256 share, uint256 currentContribution, uint256 cycleIndex
+);
+currentCycle() external view returns (uint256 cycle);
+nextActionFor(address account) external view returns (NextAction action);
+```
+
+`NextAction` is a stable UI enum with these values: `None = 0`, `JoinPot = 1`,
+`ClaimLandlord = 2`, `Contribute = 3`, `Withdraw = 4`, `TriggerRelease = 5`,
+`ClaimRefund = 6`, and `Wait = 7`.
+
+`nextActionFor` is a UI hint, not an authorization check. The UI chooses the join
+or landlord flow from the invite link. For nonmembers in Draft, it returns
+`JoinPot` while member slots remain; only when slots are full and no landlord is
+set does it return `ClaimLandlord`. For active members, priority is `Contribute`
+when share remains and the contribution cutoff has not passed, then
+`TriggerRelease` when the current cycle is funded and due, then `Withdraw` when
+the caller has a current-cycle contribution and remains inside the cancellation
+window. Otherwise it returns `ClaimRefund` if any Failed cycle has an unclaimed
+contribution, `None` for a Completed pot with nothing claimable, and `Wait` in
+all other cases. Nonmembers outside the Draft join/landlord hint may receive
+`TriggerRelease` or `ClaimRefund` where applicable.
+
+RentPot events and arguments:
+
+- `MemberJoined(address indexed member, uint256 memberIndex)`
+- `LandlordClaimed(address indexed landlord)`
+- `PotActivated(uint256 memberCount, address indexed landlord)`
+- `Contributed(uint256 indexed cycle, address indexed member, uint256 amount, uint256 cycleTotal)`
+- `Withdrawn(uint256 indexed cycle, address indexed member, uint256 amount, uint256 cycleTotal)`
+- `RentReleased(uint256 indexed receiptId, uint256 indexed cycle, address indexed landlord, uint256 amount, uint256 fundedAt, bool late)`
+- `CycleFailed(uint256 indexed cycle, uint256 cycleTotal)`
+- `Refunded(uint256 indexed cycle, address indexed member, uint256 amount)`
+- `PotCompleted()`
+
+Contributions are rejected with `CycleExpired` when `block.timestamp > dueDate + refundAfter`;
+contribution exactly at that timestamp is allowed. `cycleRefundedTotal[k]` tracks total pull
+refunds claimed for cycle `k`. The accounting invariant is: the token balance held by the pot
+equals the sum of `cycleTotal[k] - cycleRefundedTotal[k]` across all non-Released cycles;
+Released cycles are excluded because their rent was paid to the landlord.
+
+### 9 December 2026 — Canonical share calculation
+
+`shareOf(address account, uint256 total)` is the single share calculation: each member gets
+`total / memberTarget`, and member #1 (the creator) also gets `total % memberTarget`. It
+reverts with `NotMember` for non-members. Rent contributions and `memberStatus` use this
+view; DepositEscrow's deposit flow uses `rentPot.shareOf(account, depositAmount)` as its share
+source. This guarantees the shares sum to the requested total for any total and member count.
+
+### 9 December 2026 — Refund ledger stores amounts
+
+`refunded[cycle][member]` is a `uint256` cumulative amount ledger, not a boolean. A refund
+claim adds the paid amount to it; `cycleRefundedTotal[cycle]` remains the per-cycle aggregate.
+
+#### DepositEscrow interface and storage
+
+```solidity
+constructor(address rentPot_);
+deposit() external;
+proposeDeduction(uint256 amount, bytes32 reasonHash) external;
+claimFullRefund() external;
+dispute() external;
+finalize() external;
+resolve(uint256 amountToLandlord) external;
+claimTimeoutRefund() external;
+claimRefund() external;
+```
+
+The constructor stores the immutable `RentPot` address and reads the token and lease end
+from it. `leaseEnd = firstDue + cycles * period`. It does not cache the landlord; operations
+that need the landlord read `rentPot.landlord()`. The tenant list is read from the Pot's member
+getters. Escrow storage is: immutable `rentPot`, `token`, and `leaseEnd`; `Status` (`Held`,
+`Proposed`, `Disputed`, `Settled`); proposed amount/time and reason hash; disputed time;
+settled amount to landlord and total refund entitlement; total deposited; and per-tenant
+deposit amount, deposited-once flag, refund entitlement, and refund-claimed flag. The status transitions one-way
+to `Settled`, at most once.
+
+`deposit()` accepts exactly the caller's share and has no amount argument. Equal shares use
+`depositAmount / memberTarget`; the creator (member #1) receives the division remainder.
+Deposits are accepted through `leaseEnd`. A deduction proposal is allowed only when every
+tenant has deposited their exact share by `leaseEnd`. If any share is missing at `leaseEnd`,
+no deduction may be proposed; after `leaseEnd + claimWindow`, a tenant can trigger full-refund
+settlement, and each depositor is entitled to exactly their deposited amount.
+
+When all shares are deposited, the landlord may propose a deduction after `leaseEnd` through
+`leaseEnd + claimWindow`. If no proposal is made in that window, a tenant may trigger
+full-refund settlement. Tenants may dispute through `proposedAt + disputeWindow`; if no
+dispute is made by then, `finalize()` settles. `resolve()` is allowed only when
+`now < disputedAt + mediatorTimeout`; timeout refund is allowed when
+`now >= disputedAt + mediatorTimeout`.
+
+`finalize()`, `resolve()`, and `claimTimeoutRefund()` settle once, make one landlord payment
+(zero for timeout refund), set `Settled`, and record per-tenant refund entitlements. Tenants
+then pull their own refunds with `claimRefund()`, once each. In deduction/mediator settlements,
+each non-creator tenant's refund is floored proportionally to their deposit; any rounding
+remainder is assigned to the creator. No function loops to pay tenants.
+
+Timer boundaries are explicit: deposit is allowed at `leaseEnd` and rejected after it;
+proposal is allowed strictly after `leaseEnd` through `leaseEnd + claimWindow`, inclusive; full-refund
+settlement is allowed strictly after `leaseEnd + claimWindow`; dispute is allowed through
+`proposedAt + disputeWindow`, inclusive; `finalize()` is allowed strictly after that
+dispute-window boundary; mediator `resolve()` is allowed strictly before
+`disputedAt + mediatorTimeout`; timeout refund is allowed at or after that boundary.
+
+- `claimFullRefund()` — a tenant settles to full refunds when no deduction was proposed in time, or when deposits were incomplete at lease end.
+- `claimTimeoutRefund()` — anyone settles the disputed escrow to full tenant refunds once the mediator timeout is reached.
+- `claimRefund()` — a tenant pulls their recorded refund entitlement once.
+
+DepositEscrow events and arguments:
+
+- `DepositMade(address indexed tenant, uint256 amount)`
+- `DeductionProposed(address indexed landlord, uint256 amount, bytes32 reasonHash, uint256 proposedAt)`
+- `Disputed(address indexed tenant, uint256 disputedAt)`
+- `Finalized(uint256 amountToLandlord, uint256 totalRefundEntitlement)`
+- `Resolved(address indexed mediator, uint256 amountToLandlord, uint256 totalRefundEntitlement)`
+- `TimeoutRefunded(uint256 totalRefundEntitlement)`
+- `FullRefundSettled(address indexed triggeredBy, uint256 totalRefundEntitlement)`
+- `RefundClaimed(address indexed tenant, uint256 amount)`
+
+### 9 December 2026 — Rent release settlement
+
+`release(k)` accepts only the earliest unsettled Open cycle, at or after its due date, when
+its total equals rent. It marks the cycle Released, advances `settledCycles`, increments the
+receipt ID (first receipt is 1), and marks the pot Completed after its last cycle before the
+SafeERC20 landlord transfer. The late flag is true only when `fundedAt > dueDate + grace`;
+funding exactly at the grace cutoff is not late. `RentReleased` is emitted after the payment,
+followed by `PotCompleted` for the final cycle.
+
+### 9 December 2026 — Failed-cycle settlement
+
+`markFailed(k)` accepts only the earliest unsettled Open cycle, strictly after
+`dueDate + refundAfter`, when `cycleTotal[k] < rentAmount`. It marks the cycle
+Failed and advances `settledCycles` before emitting `CycleFailed`; when this is
+the final cycle it also sets the pot to Completed and emits `PotCompleted`.
+At the exact refund deadline the call still reverts. A fully funded cycle cannot
+be marked failed, and cycles must settle in order.
+
+### 9 December 2026 — Pull refunds for failed cycles
+
+`claimRefund(k)` is permissionless per caller's own ledger: the caller must have
+a nonzero contribution in a Failed cycle. It clears that contribution and
+increments `refunded[k][caller]` and `cycleRefundedTotal[k]` before the
+SafeERC20 transfer, then emits `Refunded`. A second claim and a non-contributor
+revert with `NothingToRefund`; refunds remain available after pot completion.
+
+### 9 December 2026 — Sequential cycle cursor
+
+Both `release(k)` and `markFailed(k)` advance `settledCycles` exactly once after
+settling the current cycle. `contribute` and `withdraw` always use that cursor,
+so after either settlement they apply only to cycle `k + 1`; earlier cycle
+ledgers remain unchanged and later cycles cannot be prepaid.
+
+### 9 December 2026 — Foundry scenarios S1–S9
+
+`contracts/test/Scenarios.t.sol` covers S1–S9 with balance assertions and event checks:
+three-cycle rent release; a default and pull recovery; cancellation timing; a late but fully
+funded receipt; clean deposit refund; deduction without dispute; mediator resolution; invalid
+and repeated invite claims; and exact share totals when rent is indivisible.
+
+### 9 December 2026 — RentPot invariant handler
+
+`contracts/test/Invariants.t.sol` fuzzes join attempts, contribute, withdraw, release,
+markFailed, claimRefund, and timestamp advances through a targeted handler. The invariant
+assertions require the pot token balance to equal non-Released cycle totals minus claimed
+refunds; all member shares to sum to rent; each member's withdrawals plus refunds plus
+remaining contribution to be no greater than their successful contributions; and the
+landlord's balance to equal rent times the number of Released cycles.
+
+### 9 December 2026 — Test deployment script
+
+`contracts/script/Deploy.s.sol` reads `DEPLOYER_PRIVATE_KEY` from the process environment,
+deploys `MockUSDC` followed by `PotFactory(token)`, and writes only the resulting addresses
+to `contracts/deployments.json`. `contracts/README.md` documents local Anvil use and the
+fresh throwaway key requirement for Base Sepolia. The script was not run against Base
+Sepolia. The repository root README is outside the requested `contracts/` and `docs/` scope.

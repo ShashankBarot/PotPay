@@ -13,7 +13,7 @@ jobs:
       - name: Build and test
         run: |
           if [ -f contracts/foundry.toml ]; then
-            cd contracts && forge build && forge test -vvv
+            cd contracts && npm ci && forge build && forge test -vvv
           else
             echo "no foundry project yet"
           fi
