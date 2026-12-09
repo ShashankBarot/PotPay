@@ -251,7 +251,28 @@ contract RentPot is ReentrancyGuard {
         token.safeTransfer(msg.sender, amount);
         emit Withdrawn(cycle, msg.sender, amount, cycleTotal[cycle]);
     }
-    function release(uint256 cycle) external nonReentrant {}
+    function release(uint256 cycle) external nonReentrant {
+        if (cycle >= cycles) revert InvalidCycle();
+        if (cycleStatus[cycle] != CycleStatus.Open) revert CycleAlreadySettled();
+        if (cycle != settledCycles) revert WrongCycle();
+
+        uint256 dueDate = firstDue + cycle * period;
+        if (block.timestamp < dueDate) revert CycleNotDue();
+        if (cycleTotal[cycle] != rentAmount) revert CycleNotFunded();
+
+        cycleStatus[cycle] = CycleStatus.Released;
+        settledCycles += 1;
+        uint256 receiptId = ++receiptCount;
+        bool completed = settledCycles == cycles;
+        if (completed) potStatus = PotStatus.Completed;
+
+        uint256 fundedTimestamp = fundedAt[cycle];
+        bool late = fundedTimestamp > dueDate + grace;
+        token.safeTransfer(landlord, rentAmount);
+
+        emit RentReleased(receiptId, cycle, landlord, rentAmount, fundedTimestamp, late);
+        if (completed) emit PotCompleted();
+    }
     function markFailed(uint256 cycle) external {}
     function claimRefund(uint256 cycle) external nonReentrant {}
 

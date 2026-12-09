@@ -710,3 +710,12 @@ DepositEscrow events and arguments:
 - `TimeoutRefunded(uint256 totalRefundEntitlement)`
 - `FullRefundSettled(address indexed triggeredBy, uint256 totalRefundEntitlement)`
 - `RefundClaimed(address indexed tenant, uint256 amount)`
+
+### 9 December 2026 — Rent release settlement
+
+`release(k)` accepts only the earliest unsettled Open cycle, at or after its due date, when
+its total equals rent. It marks the cycle Released, advances `settledCycles`, increments the
+receipt ID (first receipt is 1), and marks the pot Completed after its last cycle before the
+SafeERC20 landlord transfer. The late flag is true only when `fundedAt > dueDate + grace`;
+funding exactly at the grace cutoff is not late. `RentReleased` is emitted after the payment,
+followed by `PotCompleted` for the final cycle.

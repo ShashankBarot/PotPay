@@ -44,6 +44,8 @@ contract RentPotJoinTest {
     event PotActivated(uint256 memberCount, address indexed landlord);
     event Contributed(uint256 indexed cycle, address indexed member, uint256 amount, uint256 cycleTotal);
     event Withdrawn(uint256 indexed cycle, address indexed member, uint256 amount, uint256 cycleTotal);
+    event RentReleased(uint256 indexed receiptId, uint256 indexed cycle, address indexed landlord, uint256 amount, uint256 fundedAt, bool late);
+    event PotCompleted();
 
     RentPot private pot;
     RentPotTestToken private token;
@@ -465,25 +467,157 @@ contract RentPotJoinTest {
         require(pot.fundedAt(0) == 0, "funded timestamp cleared");
     }
 
+    function testReleaseRevertsOneSecondBeforeDueDate() public {
+        _fundPot(pot);
+        vm.warp(pot.firstDue() - 1);
+
+        vm.expectRevert(RentPot.CycleNotDue.selector);
+        pot.release(0);
+    }
+
+    function testReleaseWorksAtExactDueDateAndPaysLandlord() public {
+        _fundPot(pot);
+        uint256 dueDate = pot.firstDue();
+        vm.warp(dueDate);
+
+        vm.expectEmit(true, true, true, true, address(pot));
+        emit RentReleased(1, 0, LANDLORD, pot.rentAmount(), pot.fundedAt(0), false);
+        pot.release(0);
+
+        require(pot.cycleStatus(0) == RentPot.CycleStatus.Released, "released status");
+        require(pot.settledCycles() == 1, "settled cycle count");
+        require(pot.receiptCount() == 1, "receipt count");
+        require(token.balanceOf(LANDLORD) == pot.rentAmount(), "landlord paid rent");
+    }
+
+    function testReleaseRejectsUnderfundedCycle() public {
+        _activatePot();
+        _contribute(ROOMMATE_ONE, 1);
+        vm.warp(pot.firstDue());
+
+        vm.expectRevert(RentPot.CycleNotFunded.selector);
+        pot.release(0);
+    }
+
+    function testReleaseRejectsLaterCycleBeforeCurrentCycle() public {
+        _activatePot();
+        vm.expectRevert(RentPot.WrongCycle.selector);
+        pot.release(1);
+    }
+
+    function testReleaseRejectsDoubleCall() public {
+        _fundPot(pot);
+        vm.warp(pot.firstDue());
+        pot.release(0);
+
+        vm.expectRevert(RentPot.CycleAlreadySettled.selector);
+        pot.release(0);
+    }
+
+    function testReleaseIsNotLateOneSecondBeforeGraceCutoff() public {
+        _fundBeforeLastShare();
+        uint256 fundedTimestamp = pot.firstDue() + pot.grace() - 1;
+        vm.warp(fundedTimestamp);
+        _contribute(ROOMMATE_TWO, pot.rentAmount() / pot.memberTarget());
+
+        vm.expectEmit(true, true, true, true, address(pot));
+        emit RentReleased(1, 0, LANDLORD, pot.rentAmount(), fundedTimestamp, false);
+        pot.release(0);
+    }
+
+    function testReleaseIsLateOneSecondAfterGraceCutoff() public {
+        _fundBeforeLastShare();
+        uint256 fundedTimestamp = pot.firstDue() + pot.grace() + 1;
+        vm.warp(fundedTimestamp);
+        _contribute(ROOMMATE_TWO, pot.rentAmount() / pot.memberTarget());
+
+        vm.expectEmit(true, true, true, true, address(pot));
+        emit RentReleased(1, 0, LANDLORD, pot.rentAmount(), fundedTimestamp, true);
+        pot.release(0);
+    }
+
+    function testLastReleaseCompletesPot() public {
+        RentPot.RentParams memory params = _paramsForCycles(1);
+        RentPot oneCyclePot = new RentPot(CREATOR, params);
+        _fundPot(oneCyclePot);
+        vm.warp(oneCyclePot.firstDue());
+
+        vm.expectEmit(true, true, true, true, address(oneCyclePot));
+        emit RentReleased(1, 0, LANDLORD, oneCyclePot.rentAmount(), oneCyclePot.fundedAt(0), false);
+        vm.expectEmit(false, false, false, false, address(oneCyclePot));
+        emit PotCompleted();
+        oneCyclePot.release(0);
+
+        require(oneCyclePot.potStatus() == RentPot.PotStatus.Completed, "pot completed");
+    }
+
     function _activatePot() private {
+        _activatePotFor(pot);
+    }
+
+    function _activatePotFor(RentPot targetPot) private {
         vm.prank(ROOMMATE_ONE);
-        pot.join(JOIN_CODE);
+        targetPot.join(JOIN_CODE);
         vm.prank(ROOMMATE_TWO);
-        pot.join(JOIN_CODE);
+        targetPot.join(JOIN_CODE);
         vm.prank(LANDLORD);
-        pot.claimLandlord(LANDLORD_CODE);
+        targetPot.claimLandlord(LANDLORD_CODE);
     }
 
     function _mintAndApprove(address member, uint256 amount) private {
+        _mintAndApproveFor(pot, member, amount);
+    }
+
+    function _mintAndApproveFor(RentPot targetPot, address member, uint256 amount) private {
         token.mint(member, amount);
         vm.prank(member);
-        token.approve(address(pot), amount);
+        token.approve(address(targetPot), amount);
     }
 
     function _contribute(address member, uint256 amount) private {
         _mintAndApprove(member, amount);
         vm.prank(member);
         pot.contribute(amount);
+    }
+
+    function _fundPot(RentPot targetPot) private {
+        _activatePotFor(targetPot);
+        uint256 creatorShare = targetPot.shareOf(CREATOR, targetPot.rentAmount());
+        uint256 roommateOneShare = targetPot.shareOf(ROOMMATE_ONE, targetPot.rentAmount());
+        uint256 roommateTwoShare = targetPot.shareOf(ROOMMATE_TWO, targetPot.rentAmount());
+        _contributeTo(targetPot, CREATOR, creatorShare);
+        _contributeTo(targetPot, ROOMMATE_ONE, roommateOneShare);
+        _contributeTo(targetPot, ROOMMATE_TWO, roommateTwoShare);
+    }
+
+    function _fundBeforeLastShare() private {
+        _activatePot();
+        _contribute(CREATOR, pot.shareOf(CREATOR, pot.rentAmount()));
+        _contribute(ROOMMATE_ONE, pot.shareOf(ROOMMATE_ONE, pot.rentAmount()));
+    }
+
+    function _contributeTo(RentPot targetPot, address member, uint256 amount) private {
+        _mintAndApproveFor(targetPot, member, amount);
+        vm.prank(member);
+        targetPot.contribute(amount);
+    }
+
+    function _paramsForCycles(uint256 cycleCount) private view returns (RentPot.RentParams memory params) {
+        params.token = address(token);
+        params.rentAmount = 10_000_000;
+        params.cycles = cycleCount;
+        params.period = 30 days;
+        params.firstDue = block.timestamp + 7 days;
+        params.grace = 1 days;
+        params.cancelWindow = 1 days;
+        params.refundAfter = 7 days;
+        params.memberTarget = 3;
+        params.joinCodeHash = keccak256(abi.encodePacked(JOIN_CODE));
+        params.landlordCodeHash = keccak256(abi.encodePacked(LANDLORD_CODE));
+        params.mediator = address(0xCAFE);
+        params.claimWindow = 30 days;
+        params.disputeWindow = 7 days;
+        params.mediatorTimeout = 14 days;
     }
 
     function _countEvents(Vm.Log[] memory logs, address emitter, bytes32 topic) private pure returns (uint256 count) {
