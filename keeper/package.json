@@ -1,0 +1,17 @@
+{
+  "name": "potpay-keeper",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "keeper": "tsx index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "viem": "^2.45.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.3"
+  }
+}
