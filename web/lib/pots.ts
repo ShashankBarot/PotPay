@@ -23,6 +23,31 @@ import { NextAction, type RentParams } from "./rent-params";
 
 const ZERO_ADDRESS = `0x${"0".repeat(40)}`.toLowerCase();
 
+async function batchReadContracts(
+  publicClient: ActivePublicClient,
+  params: {
+    allowFailure?: boolean;
+    contracts: readonly {
+      address: `0x${string}`;
+      abi: readonly unknown[];
+      functionName: string;
+      args?: readonly unknown[];
+    }[];
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+): Promise<any[]> {
+  return Promise.all(
+    params.contracts.map((c) =>
+      publicClient.readContract({
+        address: c.address,
+        abi: c.abi,
+        functionName: c.functionName,
+        args: c.args,
+      } as Parameters<ActivePublicClient["readContract"]>[0])
+    )
+  );
+}
+
 const RENT_RELEASED_EVENT = parseAbiItem(
   "event RentReleased(uint256 indexed receiptId, uint256 indexed cycle, address indexed landlord, uint256 amount, uint256 fundedAt, bool late)"
 );
@@ -102,7 +127,7 @@ export async function fetchChainSnapshot(params: {
   }
 
   // 1. Read MockUSDC balance/cooldown and PotFactory directory via multicall
-  const factoryAndUsdcResults = await publicClient.multicall({
+  const factoryAndUsdcResults = await batchReadContracts(publicClient, {
     allowFailure: false,
     contracts: [
       {
@@ -145,7 +170,7 @@ export async function fetchChainSnapshot(params: {
   // Also cross-check potAt(0..potCount-1) via multicall as specified
   let potAtList: `0x${string}`[] = [];
   if (potCount > 0) {
-    potAtList = await publicClient.multicall({
+    potAtList = await batchReadContracts(publicClient, {
       allowFailure: false,
       contracts: Array.from({ length: potCount }, (_, idx) => ({
         address: deployment.potFactory,
@@ -174,7 +199,7 @@ export async function fetchChainSnapshot(params: {
   }
 
   // 2. Resolve escrowOf(pot) for every pot via multicall
-  const escrowAddresses = await publicClient.multicall({
+  const escrowAddresses = await batchReadContracts(publicClient, {
     allowFailure: false,
     contracts: uniquePotAddresses.map((potAddr) => ({
       address: deployment.potFactory,
@@ -186,7 +211,7 @@ export async function fetchChainSnapshot(params: {
 
   // 3. Batch RentPot core views for every pot via multicall
   const CORE_CALLS_PER_POT = 25;
-  const potCoreResults = await publicClient.multicall({
+  const potCoreResults = await batchReadContracts(publicClient, {
     allowFailure: false,
     contracts: uniquePotAddresses.flatMap((potAddr) => [
       { address: potAddr, abi: rentPotAbi, functionName: "token" as const },
@@ -229,7 +254,7 @@ export async function fetchChainSnapshot(params: {
 
   // 4. Also batch memberStatus(queryAccount) and DepositEscrow top-level views
   const memberStatusAndEscrow = await Promise.all([
-    publicClient.multicall({
+    batchReadContracts(publicClient, {
       allowFailure: false,
       contracts: uniquePotAddresses.map((potAddr) => ({
         address: potAddr,
@@ -238,7 +263,7 @@ export async function fetchChainSnapshot(params: {
         args: [queryAccount] as const,
       })),
     }),
-    publicClient.multicall({
+    batchReadContracts(publicClient, {
       allowFailure: false,
       contracts: escrowAddresses.flatMap((escAddr) => [
         { address: escAddr, abi: depositEscrowAbi, functionName: "leaseEnd" as const },
@@ -306,7 +331,7 @@ export async function fetchChainSnapshot(params: {
     const cyclesCount = Number(rentParams.cycles);
     const memberAddrs =
       memberCount > 0
-        ? await publicClient.multicall({
+        ? await batchReadContracts(publicClient, {
             allowFailure: false,
             contracts: Array.from({ length: memberCount }, (_, mIdx) => ({
               address: potAddr,
@@ -319,7 +344,7 @@ export async function fetchChainSnapshot(params: {
 
     const cycleInfos =
       cyclesCount > 0
-        ? await publicClient.multicall({
+        ? await batchReadContracts(publicClient, {
             allowFailure: false,
             contracts: Array.from({ length: cyclesCount }, (_, cIdx) => ({
               address: potAddr,
@@ -380,19 +405,19 @@ export async function fetchChainSnapshot(params: {
     const [contribResults, refundResults, escrowMemberResults] =
       await Promise.all([
         contribCalls.length > 0
-          ? publicClient.multicall({
+          ? batchReadContracts(publicClient, {
               allowFailure: false,
               contracts: contribCalls,
             })
           : Promise.resolve([] as bigint[]),
         refundCalls.length > 0
-          ? publicClient.multicall({
+          ? batchReadContracts(publicClient, {
               allowFailure: false,
               contracts: refundCalls,
             })
           : Promise.resolve([] as bigint[]),
         escrowMemberCalls.length > 0
-          ? publicClient.multicall({
+          ? batchReadContracts(publicClient, {
               allowFailure: false,
               contracts: escrowMemberCalls,
             })
