@@ -8,9 +8,9 @@
   },
   "84532": {
     "chainName": "Base Sepolia",
-    "deploymentBlock": 19240512,
-    "mockUsdc": "0x2000000000000000000000000000000000000001",
-    "potFactory": "0x2000000000000000000000000000000000000002",
+    "deploymentBlock": 70629375,
+    "mockUsdc": "0xB70Cb8E8Be1aCaBAc7a7ebae9BdD9475c3CFd400",
+    "potFactory": "0x26F2077eCa08fd802B75d6b6b9EEF49A6dBf6B31",
     "defaultMediator": "0x976EA74026E726554dB657fA54763abd0C3a0aa9"
   }
 }
