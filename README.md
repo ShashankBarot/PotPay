@@ -49,8 +49,8 @@ PotPay/
 │   ├── architecture.md        # Source-of-truth specification and section 14 frozen overrides
 │   ├── agent-prompts.md       # Agent workflow prompts
 │   └── qa-notes.md            # Prototype caveats and Q&A notes
-├── keeper/                    # Reserved for automated release/markFailed keeper (not yet populated)
-├── sim/                       # Reserved for TypeScript scenario simulation runner (not yet populated)
+├── keeper/                    # Automated release/markFailed polling script (viem)
+├── sim/                       # Mode A (30-day) Anvil scenario runner (S1-S9) & report.md
 ├── .env.example               # Variable names only (never commit .env*)
 └── .github/workflows/ci.yml   # CI: Foundry tests, secret scan, and pnpm web build
 ```
@@ -130,7 +130,8 @@ pnpm build
 
 See [`docs/qa-notes.md`](docs/qa-notes.md) for the full list:
 - **Placeholder FX rate**: `80 INR` per `USDC` is a fixed demo constant, not a live market rate.
-- **Demo fee label**: `"Network fee ₹0"` is a prototype display label; Anvil interactions sign directly with unlocked local JSON-RPC accounts.
+- **Demo fee label & login**: `"Network fee ₹0"` is a prototype display label; the interactive UI demo runs on local Anvil with Tier 3 demo personas (Privy + ERC-4337 gasless browser signing on Base Sepolia is planned as the next step).
+- **Base Sepolia deployment**: `MockUSDC` (`0xB70Cb8E8Be1aCaBAc7a7ebae9BdD9475c3CFd400`, block `70629375`) and `PotFactory` are deployed on Base Sepolia (`https://sepolia.basescan.org/address/0xB70Cb8E8Be1aCaBAc7a7ebae9BdD9475c3CFd400`).
 - **Auto-release**: Smart contracts cannot self-trigger; `release(cycle)` is permissionless and triggered manually in the UI (the `keeper/` automation script is a separate workstream).
 - **Email verification & invite links**: Invite codes can be front-run on a public mempool, and landlord verification represents email sign-in only (not KYC).
 - **All-or-nothing cycles & fixed mediator**: A landlord is paid only when all shares are funded; move-out disputes rely on a fixed demo mediator account.
